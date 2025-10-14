@@ -9,7 +9,7 @@ class PollView(discord.ui.View):
         super().__init__(timeout=timeout)
         self.votes = {option: set() for option in options}
         self.options = options
-        self.message = None  # Will be set after sending the embed
+        self.message = None  
 
         for option in options:
             self.add_item(PollButton(option, self))
@@ -40,11 +40,11 @@ class PollButton(discord.ui.Button):
     async def callback(self, interaction: discord.Interaction):
         user_id = interaction.user.id
 
-        # Remove user's previous vote
+        
         for voters in self.poll_view.votes.values():
             voters.discard(user_id)
 
-        # Add vote for this option
+        
         self.poll_view.votes[self.option].add(user_id)
 
         await interaction.response.send_message(
@@ -78,7 +78,7 @@ class Polls(commands.Cog):
             return await ctx.send("❌ You must specify poll options.")
 
         args = list(args)
-        duration = timedelta(minutes=1)  # Default duration
+        duration = timedelta(minutes=1)  
 
         if "--duration" in args:
             i = args.index("--duration")
@@ -101,7 +101,7 @@ class Polls(commands.Cog):
 
         view = PollView(args, timeout=duration.total_seconds())
         msg = await ctx.send(embed=embed, view=view)
-        view.message = msg  # Save the message for timeout editing
+        view.message = msg  
 
 async def setup(bot):
     await bot.add_cog(Polls(bot))

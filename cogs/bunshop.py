@@ -28,7 +28,7 @@ class BunShop(commands.Cog):
         if result:
             item_ids = list(map(int, result['item_ids'].split(',')))
         else:
-            # Generate new daily items
+            
             cursor.execute("SELECT id FROM loot_items")
             all_ids = [row['id'] for row in cursor.fetchall()]
             item_ids = random.sample(all_ids, min(5, len(all_ids)))
@@ -38,7 +38,7 @@ class BunShop(commands.Cog):
             )
             db.commit()
 
-        # Fetch item details
+        
         format_ids = ','.join(['%s'] * len(item_ids))
         cursor.execute(f"SELECT * FROM loot_items WHERE id IN ({format_ids})", item_ids)
         items = cursor.fetchall()
@@ -96,14 +96,14 @@ class BunShop(commands.Cog):
         }
         price = tier_prices.get(item['tier'], 100)
 
-        # Check user gems
+        
         cursor.execute("SELECT gems FROM user_data WHERE user_id = %s", (ctx.author.id,))
         user = cursor.fetchone()
         if not user or user['gems'] < price:
             await ctx.send("❌ You do not have enough 💎 gems.")
             return
 
-        # Deduct and add item
+        
         cursor.execute("UPDATE user_data SET gems = gems - %s WHERE user_id = %s", (price, ctx.author.id))
 
         cursor.execute(
@@ -119,25 +119,25 @@ class BunShop(commands.Cog):
                            (ctx.author.id, item['id']))
 
         db.commit()
-        # Remove the bought item from shop
+        
         item_ids.remove(item['id'])
 
-# Get all possible item IDs
+
         cursor.execute("SELECT id FROM loot_items")
         all_ids = [row['id'] for row in cursor.fetchall()]
 
-# Filter out already in shop
+
         available_ids = [i for i in all_ids if i not in item_ids]
 
-# Pick a new item if available
+
         if available_ids:
             new_item_id = random.choice(available_ids)
             item_ids.append(new_item_id)
         else:
-    # If no new item available, just keep current
+    
             item_ids.append(item['id'])
 
-# Update the shop entry
+
         cursor.execute(
     "UPDATE bun_shop SET item_ids = %s WHERE date = %s",
     (','.join(map(str, item_ids)), today)
@@ -153,7 +153,7 @@ class BunShop(commands.Cog):
         db = self.bot.db
         cursor = db.cursor(dictionary=True)
 
-        # Find the item by name
+        
         cursor.execute("SELECT * FROM loot_items WHERE LOWER(name) = %s", (item_name.lower().strip(),))
         item = cursor.fetchone()
 
@@ -161,7 +161,7 @@ class BunShop(commands.Cog):
             await ctx.send("❌ That item does not exist.")
             return
 
-        # Check if the user has it
+        
         cursor.execute(
             "SELECT count FROM user_inventory WHERE user_id = %s AND item_id = %s",
             (ctx.author.id, item['id'])
@@ -172,7 +172,7 @@ class BunShop(commands.Cog):
             await ctx.send("❌ You don't own that item.")
             return
 
-        # Sell value
+        
         tier_prices = {
             'common': 25,
             'uncommon': 50,
@@ -182,10 +182,10 @@ class BunShop(commands.Cog):
         }
         sell_price = tier_prices.get(item['tier'], 100) // 2
 
-        # Update user gems
+        
         cursor.execute("UPDATE user_data SET gems = gems + %s WHERE user_id = %s", (sell_price, ctx.author.id))
 
-        # Update inventory
+        
         if inv['count'] > 1:
             cursor.execute(
                 "UPDATE user_inventory SET count = count - 1 WHERE user_id = %s AND item_id = %s",
@@ -197,7 +197,7 @@ class BunShop(commands.Cog):
                 (ctx.author.id, item['id'])
             )
 
-        # Remove from deck if it's in user's active deck
+        
         cursor.execute("""
             UPDATE user_deck
             SET 

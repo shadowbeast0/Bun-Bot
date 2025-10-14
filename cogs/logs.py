@@ -6,13 +6,13 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-# Load DB credentials
+
 MYSQL_USER = os.getenv("MYSQL_USER")
 MYSQL_PASSWORD = os.getenv("MYSQL_PASSWORD")
 MYSQL_HOST = os.getenv("MYSQL_HOST")
 MYSQL_DB = os.getenv("MYSQL_DB")
 
-# SQL connection
+
 db = mysql.connector.connect(
     user=MYSQL_USER,
     password=MYSQL_PASSWORD,
@@ -21,7 +21,7 @@ db = mysql.connector.connect(
 )
 cursor = db.cursor()
 
-# Ensure table exists
+
 cursor.execute("""
 CREATE TABLE IF NOT EXISTS log_config (
     guild_id BIGINT PRIMARY KEY,
@@ -146,7 +146,7 @@ class Logging(commands.Cog):
             return
 
         if before.nick != after.nick:
-        # Fetch cached old nickname
+        
           cursor.execute("SELECT nickname FROM nickname_cache WHERE user_id = %s", (after.id,))
           result = cursor.fetchone()
           old_nick = result[0] if result else (before.nick or before.name)
@@ -160,7 +160,7 @@ class Logging(commands.Cog):
           embed.add_field(name="After", value=after.nick or "*None*", inline=True)
           await channel.send(embed=embed)
 
-        # Update nickname in cache
+        
           cursor.execute("""
             INSERT INTO nickname_cache (user_id, nickname)
             VALUES (%s, %s)

@@ -5,7 +5,7 @@ import os
 import mysql.connector
 import json
 
-# Establish SQL connection
+
 sql_db = mysql.connector.connect(
     user=os.getenv("MYSQL_USER"),
     password=os.getenv("MYSQL_PASSWORD"),
@@ -69,7 +69,7 @@ class PointSystem(commands.Cog):
             return ctx.author.guild_permissions.administrator
         return commands.check(predicate)
 
-    # --- Admin Commands ---
+    
     @commands.command()
     @is_admin()
     async def addpoints(self, ctx, member: discord.Member, amount: int):
@@ -149,7 +149,7 @@ class PointSystem(commands.Cog):
         else:
             await ctx.send("❌ Invalid history index.")
 
-    # --- Public Commands ---
+    
     @commands.command()
     async def shop(self, ctx):
         sql_cursor.execute("SELECT points FROM user_points WHERE user_id = %s AND guild_id = %s", (ctx.author.id, ctx.guild.id))

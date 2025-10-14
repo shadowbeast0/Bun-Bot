@@ -90,7 +90,7 @@ class Duel(commands.Cog):
         else:
             return await ctx.send(embed=embed)
 
-        # Update kills and deaths
+        
         cursor.execute("""
             INSERT INTO user_data (user_id, kills)
             VALUES (%s, 1)
@@ -102,7 +102,7 @@ class Duel(commands.Cog):
             ON DUPLICATE KEY UPDATE deaths = deaths + 1
         """, (duel_loser.id,))
 
-        # Weapon steal prompt
+        
         loser_deck = get_deck(duel_loser.id)
         weapon_options = []
         for i in range(1, 4):
@@ -131,7 +131,7 @@ class Duel(commands.Cog):
             chosen_index = int(msg.content) - 1
             item_id, item_name = weapon_options[chosen_index]
 
-            # Remove from loser inventory
+            
             cursor.execute("SELECT count FROM user_inventory WHERE user_id = %s AND item_id = %s", (duel_loser.id, item_id))
             record = cursor.fetchone()
 
@@ -141,7 +141,7 @@ class Duel(commands.Cog):
                 else:
                     cursor.execute("DELETE FROM user_inventory WHERE user_id = %s AND item_id = %s", (duel_loser.id, item_id))
 
-                # Remove from deck if present
+                
                 cursor.execute("""
                     UPDATE user_deck SET
                         slot1 = NULLIF(slot1, %s),
@@ -150,7 +150,7 @@ class Duel(commands.Cog):
                     WHERE user_id = %s
                 """, (item_id, item_id, item_id, duel_loser.id))
 
-            # Add to winner inventory
+            
             cursor.execute("""
                 INSERT INTO user_inventory (user_id, item_id, count)
                 VALUES (%s, %s, 1)

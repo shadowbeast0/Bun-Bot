@@ -20,7 +20,7 @@ class ProfileCog(commands.Cog):
         db = self.bot.db
         cursor = db.cursor(dictionary=True)
 
-    # Ensure user_data table exists
+    
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS user_data (
             user_id BIGINT PRIMARY KEY,
@@ -30,7 +30,7 @@ class ProfileCog(commands.Cog):
         )
     """)
 
-    # Ensure user_deck table exists
+    
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS user_deck (
             user_id BIGINT PRIMARY KEY,
@@ -43,17 +43,17 @@ class ProfileCog(commands.Cog):
         )
     """)
 
-    # Check if user exists
+    
         cursor.execute("SELECT * FROM user_data WHERE user_id = %s", (member.id,))
         data = cursor.fetchone()
 
-    # If user is not in DB, insert them
+    
         if not data:
             cursor.execute("INSERT INTO user_data (user_id) VALUES (%s)", (member.id,))
             db.commit()
             data = {'gems': 0, 'kills': 0, 'deaths': 0}
 
-        # Build profile embed
+        
         embed = discord.Embed(
             title=f"{member.display_name}'s Profile",
             color=discord.Color.blue()
@@ -63,7 +63,7 @@ class ProfileCog(commands.Cog):
         embed.add_field(name="⚔️ Kills", value=data["kills"], inline=True)
         embed.add_field(name="☠️ Deaths", value=data["deaths"], inline=True)
 
-    # Fetch deck data
+    
         cursor.execute("""
         SELECT li.name, li.tier, li.attack, li.defense
         FROM user_deck ud

@@ -5,7 +5,7 @@ import random
 class RollCog(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
-        self.active_match = {}  # {guild_id: {"target": int, "max": int, "winner": None}}
+        self.active_match = {}  
 
     @commands.command()
     async def roll(self, ctx, max_number: int):

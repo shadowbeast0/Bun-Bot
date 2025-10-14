@@ -374,8 +374,8 @@ Example: `!bypasscmds @Moderator @Helper`
 """
 }
 
-            # (All the rest of your pages go here...)
-            # I've truncated them for brevity. Add all other page dicts here.
+            
+            
         ]
 
     @commands.command()

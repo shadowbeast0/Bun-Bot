@@ -53,32 +53,32 @@ class CommandFilter(commands.Cog):
             return
 
         if not message.content.startswith("!"):
-            return  # not a command, ignore
+            return  
 
-        # Admins always allowed
+        
         if message.author.guild_permissions.administrator:
             return
 
         self.cursor.execute("SELECT * FROM command_restrictions WHERE guild_id = %s", (message.guild.id,))
         config = self.cursor.fetchone()
         if not config:
-            return  # no restrictions
+            return  
 
         allowed_channels = json.loads(config.get("allowed_channels") or "[]")
         bypass_roles = json.loads(config.get("bypass_roles") or "[]")
 
-        # Has bypass role?
+        
         if any(role.id in bypass_roles for role in message.author.roles):
             return
 
-        # Not in allowed channels? Block
+        
         if message.channel.id not in allowed_channels:
             try:
                 await message.delete()
             except discord.Forbidden:
                 pass
 
-            # Delete bot reply (if it responded)
+            
             async def delete_response():
                 def check(msg):
                     return msg.author == self.bot.user and msg.channel == message.channel
@@ -90,7 +90,7 @@ class CommandFilter(commands.Cog):
 
             await delete_response()
 
-            # DM warning
+            
             try:
                 await message.author.send(
                     f"🚫 You can't use commands in **#{message.channel.name}**.\n"
@@ -99,11 +99,11 @@ class CommandFilter(commands.Cog):
             except:
                 pass
 
-            return  # ❌ Stop here — don't allow the command to run
+            return  
 
-        # ✅ Message passed all checks — let discord.py handle the command naturally (do NOT call process_commands here!)
+        
 
 
-# Required by discord.py 2.0+
+
 async def setup(bot):
     await bot.add_cog(CommandFilter(bot))

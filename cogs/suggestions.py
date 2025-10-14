@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 load_dotenv()
 
-# MySQL connection
+
 sql_db = mysql.connector.connect(
     user=os.getenv("MYSQL_USER"),
     password=os.getenv("MYSQL_PASSWORD"),
@@ -18,7 +18,7 @@ sql_db = mysql.connector.connect(
 )
 sql_cursor = sql_db.cursor(dictionary=True)
 
-# Create necessary tables
+
 sql_cursor.execute("""
     CREATE TABLE IF NOT EXISTS suggestions (
         id INT AUTO_INCREMENT PRIMARY KEY,
@@ -46,7 +46,7 @@ sql_cursor.execute("""
     )
 """)
 sql_db.commit()
-# Ensure 'message_id' column exists in 'suggestions' table
+
 try:
     sql_cursor.execute("ALTER TABLE suggestions ADD COLUMN message_id BIGINT")
     sql_db.commit()
@@ -57,7 +57,7 @@ except mysql.connector.errors.ProgrammingError as e:
     else:
         raise
 
-# Force collation fix on startup
+
 collation_fix_queries = [
     "ALTER TABLE suggestions CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci",
     "ALTER TABLE suggestion_channels CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci",
@@ -71,7 +71,7 @@ for query in collation_fix_queries:
         if "collation" in str(e).lower() or "convert to character set" in str(e).lower():
             print(f"[Collation Fix] {query} failed or already applied.")
         else:
-            raise  # re-raise if it's a different kind of error
+            raise  
 
 sql_db.commit()
 
@@ -84,7 +84,7 @@ class SuggestionVoteView(View):
         message = await interaction.channel.fetch_message(self.message_id)
         embed = message.embeds[0]
 
-        # Count votes
+        
         sql_cursor.execute("""
             SELECT vote, COUNT(*) as count FROM suggestion_votes
             WHERE message_id = %s GROUP BY vote
@@ -94,7 +94,7 @@ class SuggestionVoteView(View):
         down = results.get("down", 0)
         neutral = results.get("neutral", 0)
 
-        # Add or update field
+        
         field_name = "Community Votes"
         value = f"✅ {up} | ❌ {down} | 😐 {neutral}"
         for i, field in enumerate(embed.fields):
@@ -107,7 +107,7 @@ class SuggestionVoteView(View):
         await message.edit(embed=embed, view=self)
 
     async def handle_vote(self, interaction: discord.Interaction, vote: str):
-        # Insert or update user's vote
+        
         sql_cursor.execute("""
             INSERT INTO suggestion_votes (message_id, user_id, vote)
             VALUES (%s, %s, %s)
@@ -122,7 +122,7 @@ class SuggestionVoteView(View):
     async def upvote(self, interaction: discord.Interaction, button: Button):
         await self.handle_vote(interaction, "up")
 
-    @discord.ui.button(label="✖", style=discord.ButtonStyle.danger, custom_id="suggestion_downvote")  # changed to gray ✖
+    @discord.ui.button(label="✖", style=discord.ButtonStyle.danger, custom_id="suggestion_downvote")  
     async def downvote(self, interaction: discord.Interaction, button: Button):
         await self.handle_vote(interaction, "down")
 
@@ -148,7 +148,7 @@ class SuggestionModal(Modal, title="Submit a Suggestion"):
         platform = self.platform.value
         content = self.suggestion.value
 
-        # Cooldown check
+        
         sql_cursor.execute("""
             SELECT timestamp FROM suggestions
             WHERE user_id = %s AND guild_id = %s
@@ -168,7 +168,7 @@ class SuggestionModal(Modal, title="Submit a Suggestion"):
                     ephemeral=True
                 )
 
-        # Channel check
+        
         sql_cursor.execute("SELECT channel_id FROM suggestion_channels WHERE guild_id = %s", (interaction.guild.id,))
         channel_data = sql_cursor.fetchone()
         if not channel_data:
@@ -178,7 +178,7 @@ class SuggestionModal(Modal, title="Submit a Suggestion"):
         if not channel:
             return await interaction.response.send_message("❌ Suggestions channel not found.", ephemeral=True)
 
-        # Send embed
+        
         embed = discord.Embed(title="💡 New Suggestion", color=discord.Color.blue())
         embed.add_field(name="IGN", value=ign, inline=True)
         embed.add_field(name="Platform", value=platform, inline=True)
@@ -189,7 +189,7 @@ class SuggestionModal(Modal, title="Submit a Suggestion"):
         view = SuggestionVoteView(message.id)
         await message.edit(view=view)
 
-        # Insert into DB
+        
         sql_cursor.execute("""
             INSERT INTO suggestions (user_id, guild_id, ign, platform, content, message_id)
             VALUES (%s, %s, %s, %s, %s, %s)
@@ -219,7 +219,7 @@ class Suggestions(commands.Cog):
 
     @commands.Cog.listener()
     async def on_ready(self):
-        # Register persistent views for existing suggestions (e.g., up to 2 weeks old)
+        
         sql_cursor.execute("SELECT message_id FROM suggestions WHERE timestamp >= NOW() - INTERVAL 14 DAY")
         for row in sql_cursor.fetchall():
             view = SuggestionVoteView(row["message_id"])

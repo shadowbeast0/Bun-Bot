@@ -58,16 +58,16 @@ class ReactionRoles(commands.Cog):
     async def reactionpanel(self, ctx, channel_input: str, *, title: str):
         import re
 
-    # Extract channel ID from mention or raw ID
+    
         match = re.match(r'<#(\d+)>', channel_input)
         channel_id = int(match.group(1)) if match else int(channel_input)
 
-    # Try to get the channel from cache
+    
         channel = ctx.guild.get_channel(channel_id)
         if channel is None:
             return await ctx.send("❌ Channel not found or I can't access it.")
 
-    # ForumChannel can't be used directly to send messages
+    
         from discord import TextChannel, ForumChannel
 
         if isinstance(channel, ForumChannel):

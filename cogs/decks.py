@@ -11,7 +11,7 @@ class Deck(commands.Cog):
         db = self.bot.db
         cursor = db.cursor(dictionary=True)
 
-        # Fetch user's inventory
+        
         cursor.execute("""
             SELECT li.id, li.name, li.tier
             FROM user_inventory ui
@@ -24,7 +24,7 @@ class Deck(commands.Cog):
             await ctx.send("❌ You have no items in your inventory.")
             return
 
-        # Sort inventory in the same way as shown in !inventory
+        
         tier_order = {'legendary': 5, 'mythic': 4, 'rare': 3, 'uncommon': 2, 'common': 1}
         items.sort(key=lambda i: (-tier_order.get(i['tier'], 0), i['name']))
 
@@ -34,7 +34,7 @@ class Deck(commands.Cog):
             await ctx.send("❌ One or more numbers are out of range. Check your inventory with `!inventory`.")
             return
 
-        # Save to DB
+        
         item_ids = [i["id"] for i in selected]
         cursor.execute("""
             INSERT INTO user_deck (user_id, slot1, slot2, slot3)

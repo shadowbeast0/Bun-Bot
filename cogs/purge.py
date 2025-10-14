@@ -12,7 +12,7 @@ class PurgeCog(commands.Cog):
         if amount <= 0:
             return await ctx.send("Please specify a number greater than 0.")
 
-        deleted = await ctx.channel.purge(limit=amount + 1)  # +1 includes the command itself
+        deleted = await ctx.channel.purge(limit=amount + 1)  
         msg = await ctx.send(f"✅ Deleted {len(deleted)-1} message(s).")
         await msg.delete(delay=3)
 

@@ -82,8 +82,8 @@ class GiveawayView(View):
 class Giveaway(commands.GroupCog, name="giveaway"):
     def __init__(self, bot):
         self.bot = bot
-        self.giveaways = {}          # Active giveaways
-        self.past_giveaways = {}# No file storage
+        self.giveaways = {}          
+        self.past_giveaways = {}
         self.bot.loop.create_task(self.resume_giveaways())
 
     async def resume_giveaways(self):
@@ -160,7 +160,7 @@ class Giveaway(commands.GroupCog, name="giveaway"):
             return await interaction.response.send_message("🚫 You are blacklisted from this giveaway.", ephemeral=True)
 
         sql_cursor.execute("SELECT * FROM message_stats WHERE user_id = %s AND guild_id = %s", (uid, guild_id))
-        sql_cursor.fetchone()  # Not used now but still queried.
+        sql_cursor.fetchone()  
 
         if uid in g["entries"]:
             del g["entries"][uid]

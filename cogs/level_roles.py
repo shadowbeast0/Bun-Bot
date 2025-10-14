@@ -162,7 +162,7 @@ class MessageTracker(commands.Cog):
             name = user.display_name if user else f"User {row['user_id']}"
             embed.add_field(name=f"#{i} - {name}", value=f"{row['all_time']} messages", inline=False)
 
-        # 📝 Add a footer for next page tip
+        
         embed.set_footer(text=f"Use !leaderboard {page + 1} to view the next page.")
 
       await ctx.send(embed=embed)

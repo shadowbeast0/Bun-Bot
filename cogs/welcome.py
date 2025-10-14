@@ -15,7 +15,7 @@ class Welcome(commands.Cog):
         self.init_tables()
 
     def init_tables(self):
-        # Create table with emoji-safe encoding
+        
         self.cursor.execute("""
         CREATE TABLE IF NOT EXISTS welcome_config (
             guild_id BIGINT PRIMARY KEY,
@@ -24,7 +24,7 @@ class Welcome(commands.Cog):
         ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         """)
 
-        # Check and alter encoding if needed
+        
         self.cursor.execute("""
             SELECT CHARACTER_SET_NAME, COLLATION_NAME
             FROM information_schema.columns
@@ -81,10 +81,10 @@ CREATE TABLE IF NOT EXISTS verify_ping_channels (
         if not channels:
             return await ctx.send("❌ Please mention at least one channel.")
 
-        # Clear existing entries
+        
         self.cursor.execute("DELETE FROM welcome_ping_channels WHERE guild_id = %s", (ctx.guild.id,))
 
-        # Insert new ones
+        
         for ch in channels:
             self.cursor.execute("INSERT INTO welcome_ping_channels (guild_id, channel_id) VALUES (%s, %s)", (ctx.guild.id, ch.id))
 
@@ -133,7 +133,7 @@ CREATE TABLE IF NOT EXISTS verify_ping_channels (
 
         avatar = Image.open(io.BytesIO(data)).convert("RGBA").resize((128, 128))
 
-        # Circular mask
+        
         mask = Image.new("L", avatar.size, 0)
         draw = ImageDraw.Draw(mask)
         draw.ellipse((0, 0, 128, 128), fill=255)
@@ -176,7 +176,7 @@ CREATE TABLE IF NOT EXISTS verify_ping_channels (
 
         await channel.send(embed=embed, file=file if file else None)
 
-        # Also ping in other configured channels
+        
         self.cursor.execute("SELECT channel_id FROM welcome_ping_channels WHERE guild_id = %s", (member.guild.id,))
         rows = self.cursor.fetchall()
         for row in rows:
@@ -193,7 +193,7 @@ CREATE TABLE IF NOT EXISTS verify_ping_channels (
     @commands.Cog.listener()
     async def on_member_update(self, before, after):
       if before.roles == after.roles:
-        return  # No role changes
+        return  
 
       self.cursor.execute("SELECT role_id FROM verify_config WHERE guild_id = %s", (after.guild.id,))
       result = self.cursor.fetchone()
@@ -202,7 +202,7 @@ CREATE TABLE IF NOT EXISTS verify_ping_channels (
 
       verify_role_id = result['role_id']
       if verify_role_id not in [r.id for r in after.roles] or verify_role_id in [r.id for r in before.roles]:
-        return  # Role not newly added
+        return  
 
       self.cursor.execute("SELECT channel_id FROM verify_ping_channels WHERE guild_id = %s", (after.guild.id,))
       rows = self.cursor.fetchall()

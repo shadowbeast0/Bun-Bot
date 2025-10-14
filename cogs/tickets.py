@@ -7,7 +7,7 @@ import os
 import mysql.connector
 import json
 
-# Load env vars
+
 from dotenv import load_dotenv
 load_dotenv()
 
@@ -16,7 +16,7 @@ MYSQL_PASSWORD = os.getenv("MYSQL_PASSWORD")
 MYSQL_DB = os.getenv("MYSQL_DB")
 MYSQL_HOST = os.getenv("MYSQL_HOST")
 
-# Establish MySQL connection
+
 sql_db = mysql.connector.connect(
     user=MYSQL_USER,
     password=MYSQL_PASSWORD,
@@ -253,14 +253,14 @@ async def ticket_buttons(bot: commands.Bot):
             if not transcript_channel:
                 transcript_channel = await interaction.guild.create_text_channel("transcripts")
 
-            # Collect message counts per user
+            
             user_message_counts = {}
             for m in messages:
                 user_message_counts[m.author] = user_message_counts.get(m.author, 0) + 1
 
             counts_str = "\n".join([f"• **{user.display_name}**: {count} message(s)" for user, count in user_message_counts.items()])
 
-            # Fetch ticket and panel info
+            
             sql_cursor.execute("SELECT * FROM tickets WHERE channel_id = %s", (interaction.channel.id,))
             ticket_data = sql_cursor.fetchone()
 
@@ -346,7 +346,7 @@ async def removeuser(ctx, member: discord.Member):
     await ctx.send(f"❌ {member.mention} removed from the ticket.")
 
 async def setup(bot):
-    initialize_ticket_db()  # Ensure ticket-related tables exist
+    initialize_ticket_db()  
 
     bot.add_command(setticketpanel)
     bot.add_command(whitelistpanelrole)

@@ -12,7 +12,7 @@ class FunGames(commands.Cog):
         embed = discord.Embed(
             title=title,
             description=description,
-            color=random.randint(0x7000FF, 0xFFFF00)  # Bright color range
+            color=random.randint(0x7000FF, 0xFFFF00)  
         )
         embed.set_footer(text=f"Requested by {ctx.author}", icon_url=ctx.author.display_avatar.url)
         return embed

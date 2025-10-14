@@ -7,7 +7,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-# SQL connection using .env credentials
+
 MYSQL_USER = os.getenv("MYSQL_USER")
 MYSQL_PASSWORD = os.getenv("MYSQL_PASSWORD")
 MYSQL_HOST = os.getenv("MYSQL_HOST")
@@ -21,7 +21,7 @@ db = mysql.connector.connect(
 )
 cursor = db.cursor()
 
-# Create tables
+
 cursor.execute("""
 CREATE TABLE IF NOT EXISTS mod_roles (
     guild_id BIGINT PRIMARY KEY,
@@ -35,16 +35,16 @@ CREATE TABLE IF NOT EXISTS default_roles (
 )
 """)
 
-# Migrate old column name if needed
+
 try:
     cursor.execute("SELECT role_ids FROM default_roles LIMIT 1")
-    cursor.fetchone()  # Prevent unread result error
+    cursor.fetchone()  
 except mysql.connector.errors.ProgrammingError:
     cursor.execute("ALTER TABLE default_roles CHANGE COLUMN role_id role_ids TEXT")
 
 db.commit()
 
-# Check decorator for mod/admin
+
 def is_mod():
     async def predicate(ctx):
         mod_role_names = ["Moderator"]
@@ -85,7 +85,7 @@ class ChannelControl(commands.Cog):
             overwrite = ctx.channel.overwrites_for(role)
             overwrite.send_messages = False
             if overwrite.view_channel is None:
-                overwrite.view_channel = True  # Keep channel visible
+                overwrite.view_channel = True  
             await ctx.channel.set_permissions(role, overwrite=overwrite)
         await ctx.send("🔒 Channel locked. Selected roles cannot send messages.")
 
@@ -99,7 +99,7 @@ class ChannelControl(commands.Cog):
             overwrite = ctx.channel.overwrites_for(role)
             overwrite.send_messages = True
             if overwrite.view_channel is None:
-                overwrite.view_channel = True  # Ensure visibility remains
+                overwrite.view_channel = True  
             await ctx.channel.set_permissions(role, overwrite=overwrite)
         await ctx.send("🔓 Channel unlocked. Selected roles can send messages.")
 

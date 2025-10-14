@@ -7,7 +7,7 @@ class ProfilePicture(commands.Cog):
 
     @commands.command(name="pfp", help="Shows the profile picture of a user.")
     async def pfp(self, ctx, user: discord.User = None):
-        user = user or ctx.author  # Default to the command invoker if no user is mentioned
+        user = user or ctx.author  
 
         embed = discord.Embed(
             title=f"{user.name}'s Profile Picture",
@@ -23,7 +23,7 @@ class ProfilePicture(commands.Cog):
         if not target:
             return await ctx.send("❌ Please mention a user or provide a role name.")
 
-        # Try to get a user mention first
+        
         if ctx.message.mentions:
             user = ctx.message.mentions[0]
             embed = discord.Embed(
@@ -33,7 +33,7 @@ class ProfilePicture(commands.Cog):
             )
             return await ctx.send(embed=embed)
 
-        # Try to find role by name (case-insensitive, supports spaces/emojis)
+        
         role = discord.utils.find(lambda r: r.name.lower() == target.lower(), ctx.guild.roles)
         if role:
             embed = discord.Embed(

@@ -7,13 +7,13 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-# Load MySQL credentials from .env
+
 MYSQL_USER = os.getenv("MYSQL_USER")
 MYSQL_PASSWORD = os.getenv("MYSQL_PASSWORD")
 MYSQL_DB = os.getenv("MYSQL_DB")
 MYSQL_HOST = os.getenv("MYSQL_HOST")
 
-# Connect to MySQL
+
 sql_db = mysql.connector.connect(
     user=MYSQL_USER,
     password=MYSQL_PASSWORD,
@@ -22,7 +22,7 @@ sql_db = mysql.connector.connect(
 )
 sql_cursor = sql_db.cursor(dictionary=True)
 
-# Initialize table (rename `trigger` column to `trigger_name`)
+
 def initialize_trigger_table():
     sql_cursor.execute("""
         CREATE TABLE IF NOT EXISTS triggers (
@@ -55,7 +55,7 @@ class Triggers(commands.Cog):
 
         color = int(hex_color[1:], 16)
 
-        # Upsert trigger using trigger_name instead of reserved word `trigger`
+        
         sql_cursor.execute("""
             REPLACE INTO triggers (guild_id, trigger_name, color, content)
             VALUES (%s, %s, %s, %s)
@@ -69,7 +69,7 @@ class Triggers(commands.Cog):
         if message.author.bot or not message.guild:
             return
 
-        # Ignore real commands
+        
         if message.content.startswith(self.bot.command_prefix):
             command = message.content[len(self.bot.command_prefix):].split()[0]
             if self.bot.get_command(command):

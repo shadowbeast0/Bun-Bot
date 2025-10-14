@@ -7,8 +7,8 @@ class LootBoxCog(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.loot_drop_loop.start()
-        self.pending_drops = {}  # {guild_id: item}
-        self.last_drop = {}  # {guild_id: datetime}
+        self.pending_drops = {}  
+        self.last_drop = {}  
         self.drop_interval = datetime.timedelta(minutes=15)
 
     def cog_unload(self):
@@ -67,13 +67,13 @@ class LootBoxCog(commands.Cog):
         cursor.execute("SELECT channel_id FROM lootbox_channel WHERE guild_id = %s", (guild.id,))
         result = cursor.fetchone()
         if not result:
-            return  # No channel set
+            return  
 
         channel = guild.get_channel(result["channel_id"])
         if not channel:
             return
 
-        # Tier weights for random item selection
+        
         tier_weights = {
             'common': 60,
             'uncommon': 20,
@@ -93,7 +93,7 @@ class LootBoxCog(commands.Cog):
             weighted_items.extend([item] * weight)
 
         item = random.choice(weighted_items)
-        self.pending_drops[guild.id] = item  # Set pending drop
+        self.pending_drops[guild.id] = item  
         self.last_drop[guild.id] = datetime.datetime.utcnow()
 
         embed = discord.Embed(
@@ -149,7 +149,7 @@ class LootBoxCog(commands.Cog):
             await ctx.send(f"📦 {member.display_name} has no items in their inventory.")
             return
 
-        # Sort by tier, then name
+        
         tier_order = {'legendary': 5, 'mythic': 4, 'rare': 3, 'uncommon': 2, 'common': 1}
         items.sort(key=lambda i: (-tier_order.get(i['tier'], 0), i['name']))
 
@@ -178,6 +178,6 @@ class LootBoxCog(commands.Cog):
 
         await ctx.send(embed=embed)
 
-# Setup function for cog
+
 async def setup(bot):
     await bot.add_cog(LootBoxCog(bot))
