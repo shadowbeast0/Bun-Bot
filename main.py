@@ -17,7 +17,7 @@ MYSQL_DB = os.getenv("MYSQL_DB")
 MYSQL_HOST = os.getenv("MYSQL_HOST")
 MOD_ROLE_NAME = "Moderator"
 GUILD_ID = int(os.getenv("GUILD_ID"))
-# Establish MySQL connection
+
 db = mysql.connector.connect(
     user=MYSQL_USER,
     password=MYSQL_PASSWORD,
@@ -105,7 +105,7 @@ def initialize_db():
         deaths INT DEFAULT 0
     )
 """)
-    # Drop and recreate user_deck to ensure correct structure
+    
     cursor.execute("DROP TABLE IF EXISTS user_deck")
     cursor.execute("""
         CREATE TABLE user_deck (
@@ -126,27 +126,27 @@ def initialize_db():
   
 def populate_loot_items():
     items = [
-        # Legendary
+        
         {"name": "Voidblade", "tier": "legendary", "attack": 120, "defense": 80, "description": "Forged from the shadows of a dying star."},
         {"name": "Phoenix Wings", "tier": "legendary", "attack": 90, "defense": 110, "description": "Grants rebirth in battle."},
         {"name": "Time Reaver", "tier": "legendary", "attack": 100, "defense": 100, "description": "Siphons moments from enemies."},
 
-        # Mythic
+        
         {"name": "Crystal Glaive", "tier": "mythic", "attack": 85, "defense": 70, "description": "A sharp weapon made of pure mana."},
         {"name": "Shadow Cloak", "tier": "mythic", "attack": 60, "defense": 95, "description": "Enshrouds the user in darkness."},
         {"name": "Arcane Core", "tier": "mythic", "attack": 75, "defense": 80, "description": "Pulses with raw magic energy."},
 
-        # Rare
+        
         {"name": "Stormbreaker", "tier": "rare", "attack": 65, "defense": 45, "description": "Crackling with thunderous power."},
         {"name": "Ember Orb", "tier": "rare", "attack": 55, "defense": 50, "description": "Burns slowly but surely."},
         {"name": "Icebound Gauntlets", "tier": "rare", "attack": 50, "defense": 60, "description": "Freezes on contact."},
 
-        # Uncommon
+        
         {"name": "Iron Saber", "tier": "uncommon", "attack": 40, "defense": 30, "description": "Reliable and sturdy."},
         {"name": "Healing Talisman", "tier": "uncommon", "attack": 20, "defense": 45, "description": "A charm of light healing."},
         {"name": "Frost Charm", "tier": "uncommon", "attack": 35, "defense": 35, "description": "Cold and effective."},
 
-        # Common
+        
         {"name": "Rusted Dagger", "tier": "common", "attack": 15, "defense": 5, "description": "Old, but still sharp."},
         {"name": "Wooden Shield", "tier": "common", "attack": 5, "defense": 20, "description": "Better than nothing."},
         {"name": "Minor Mana Stone", "tier": "common", "attack": 10, "defense": 10, "description": "Faint magical essence."},
@@ -182,7 +182,7 @@ class MyBot(commands.Bot):
             await self.load_extension(ext)
 
         guild_obj = discord.Object(id=self.GUILD_ID)
-        # await self.tree.sync(guild=guild_obj)
+        
 
 
 
@@ -442,7 +442,7 @@ async def mute(ctx, member: discord.Member, duration: str, *, reason="No reason 
         for channel in ctx.guild.channels:
             await channel.set_permissions(role, send_messages=False, speak=False)
 
-    # Preserve roles: ignore @everyone and booster role
+    
     previous_roles = [
         r.id for r in member.roles 
         if r != ctx.guild.default_role and not r.is_premium_subscriber()
@@ -454,7 +454,7 @@ async def mute(ctx, member: discord.Member, duration: str, *, reason="No reason 
 
     await send_dm_embed(member, "🔇 You have been muted", reason + f" Duration: {duration}", ctx.guild.name)
 
-    # Keep Muted + Booster roles
+    
     preserved_roles = [role] + [r for r in member.roles if r.is_premium_subscriber()]
     await member.edit(roles=preserved_roles)
 
@@ -495,7 +495,7 @@ async def timeout(ctx, member: discord.Member, duration: str, *, reason="No reas
 @bot.command()
 @is_mod()
 async def untimeout(ctx, member: discord.Member, *, reason="No reason provided"):
-    # Check if the user is actually timed out
+    
     if not member.timed_out_until:
         return await ctx.send("❌ That user is not currently timed out.")
 
@@ -506,7 +506,7 @@ async def untimeout(ctx, member: discord.Member, *, reason="No reason provided")
     except discord.HTTPException:
         return await ctx.send("⚠️ Failed to remove timeout due to an error.")
 
-    # Delete from DB
+    
     cursor.execute("DELETE FROM timeouts WHERE user_id = %s AND guild_id = %s", (member.id, ctx.guild.id))
     db.commit()
 
@@ -582,14 +582,14 @@ async def check_timeouts():
 async def on_ready():
     print(f"✅ Logged in as {bot.user}")
 
-    # if not hasattr(bot, "synced"):
-    #     try:
-    #         guild_obj = discord.Object(id=GUILD_ID)
-    #         synced = await bot.tree.sync(guild=guild_obj)
-    #         print(f"✅ Synced {len(synced)} slash commands to guild {GUILD_ID}.")
-    #         bot.synced = True
-    #     except Exception as e:
-    #         print(f"❌ Failed to sync slash commands: {e}")
+    
+    
+    
+    
+    
+    
+    
+    
 
     if not check_mutes.is_running():
         check_mutes.start()
@@ -601,27 +601,27 @@ async def on_ready():
 @bot.check
 async def command_channel_restriction(ctx):
     if not ctx.guild or ctx.author.bot:
-        return True  # Allow in DMs or from other bots (optional)
+        return True  
 
-    # Admins always bypass
+    
     if ctx.author.guild_permissions.administrator:
         return True
 
-    # Load command restrictions
+    
     bot.cursor.execute("SELECT * FROM command_restrictions WHERE guild_id = %s", (ctx.guild.id,))
     config = bot.cursor.fetchone()
 
     if not config:
-        return True  # No restrictions configured
+        return True  
 
     allowed_channels = json.loads(config.get("allowed_channels") or "[]")
     bypass_roles = json.loads(config.get("bypass_roles") or "[]")
 
-    # Bypass role check
+    
     if any(role.id in bypass_roles for role in ctx.author.roles):
         return True
 
-    # If not in an allowed channel, block the command
+    
     if ctx.channel.id not in allowed_channels:
         try:
             await ctx.message.delete()
@@ -636,9 +636,9 @@ async def command_channel_restriction(ctx):
         except:
             pass
 
-        return False  # Block the command
+        return False  
 
-    return True  # ✅ Passed all checks
+    return True  
 
 
 bot.run(TOKEN)
