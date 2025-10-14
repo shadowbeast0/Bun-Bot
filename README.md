@@ -249,6 +249,29 @@ Join via the 🎉 **Enter Giveaway** button; view participants with the button.
 
 ---
 
-## 💙 Credits
+---
 
-Built for communities that want their bot powerful, tidy, and a little flashy.
+## 🔒 License
+
+![License](https://img.shields.io/badge/License-Proprietary-red)
+
+Copyright (c) 2025 Arjeesh Palai. **All rights reserved.**
+
+This project is released under a **Proprietary “No Use, No Distribution” License**.  
+You may **not** use, copy, modify, publish, distribute, host, sublicense, or sell any part of the Software without prior written permission from the copyright holder.  
+See [`LICENSE`](./LICENSE) for the full text.
+
+### Quick policy
+- ✅ Viewing this repo to evaluate the project
+- ❌ Downloading, forking, re-uploading, redistributing, or creating derivatives
+- ❌ Commercial or non-commercial use without written permission
+
+## 📦 Third-Party Licenses
+
+This project depends on third-party libraries (e.g., `discord.py`) covered by their own licenses.  
+Your rights to those libraries come from their respective licenses; this README and our license only cover **our code**.
+
+## 📫 Permissions / Contact
+
+For licensing inquiries or permission requests please send an email.
+
