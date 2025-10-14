@@ -1,4 +1,4 @@
-# 🍞 Bun Bot — Flashy, Fast, and Feature-Packed
+# 🍞 Bun Bot — The All in One Discord Bot
 
 ![Python](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)
 ![discord.py](https://img.shields.io/badge/discord.py-2.x-5865F2?logo=discord&logoColor=white)
