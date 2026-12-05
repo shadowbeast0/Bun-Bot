@@ -7,6 +7,8 @@
 **Bun Bot** is a modular **moderation + community + music + minigames** bot for Discord, built on discord.py 2.7.
 Most everyday commands work both as `!prefix` commands and as `/slash` commands.
 
+**[Add Bun to your server](https://discord.com/oauth2/authorize?client_id=1371457587882491994&scope=bot+applications.commands&permissions=1374829276406)**
+
 > **Tip:** type `!help` (or `/help`) in Discord for an interactive command browser, or `!help <command>` for details.
 
 ---
