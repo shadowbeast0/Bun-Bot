@@ -1,31 +1,23 @@
+import io
+
 import discord
 from discord.ext import commands
-import os
+
 
 class UserInfo(commands.Cog):
+    category = "Server Setup"
+
     def __init__(self, bot):
         self.bot = bot
 
-    @commands.command(name='get_usernames')
+    @commands.command(name="get_usernames", aliases=["usernames"])
     @commands.has_permissions(administrator=True)
     async def get_usernames(self, ctx):
-        await ctx.send("Collecting usernames, please wait...")
+        """Download a text file with every member's username."""
+        names = "\n".join(sorted(m.name for m in ctx.guild.members))
+        file = discord.File(io.BytesIO(names.encode("utf-8")), filename=f"{ctx.guild.id}-usernames.txt")
+        await ctx.send(f"📄 {ctx.guild.member_count} members:", file=file)
 
-        
-        members = ctx.guild.members
-        usernames = [member.name for member in members]
-
-        
-        file_path = "usernames.txt"
-        with open(file_path, "w", encoding="utf-8") as f:
-            for username in usernames:
-                f.write(username + "\n")
-
-        
-        await ctx.send("Here is the list of usernames:", file=discord.File(file_path))
-
-        
-        os.remove(file_path)
 
 async def setup(bot):
     await bot.add_cog(UserInfo(bot))

@@ -1,179 +1,185 @@
+import json
+import re
+
 import discord
 from discord.ext import commands
-from discord.utils import get
-import os
-import json
-import mysql.connector
-from dotenv import load_dotenv
 
-from discord.abc import GuildChannel
-from discord import TextChannel, ForumChannel, Thread
+HEX = re.compile(r"^#?[0-9a-fA-F]{6}$")
 
-load_dotenv()
-MYSQL_USER = os.getenv("MYSQL_USER")
-MYSQL_PASSWORD = os.getenv("MYSQL_PASSWORD")
-MYSQL_DB = os.getenv("MYSQL_DB")
-MYSQL_HOST = os.getenv("MYSQL_HOST")
-
-sql_db = mysql.connector.connect(
-    user=MYSQL_USER,
-    password=MYSQL_PASSWORD,
-    host=MYSQL_HOST,
-    database=MYSQL_DB
-)
-sql_cursor = sql_db.cursor(dictionary=True)
-
-def initialize_reaction_roles_db():
-    sql_cursor.execute("""
-        CREATE TABLE IF NOT EXISTS reaction_roles (
-            guild_id BIGINT,
-            message_id BIGINT,
-            channel_id BIGINT,
-            roles_json TEXT,
-            PRIMARY KEY (guild_id, message_id)
-        )
-    """)
-    sql_db.commit()
 
 class ReactionRoles(commands.Cog):
+    category = "Roles"
+
     def __init__(self, bot):
         self.bot = bot
-        initialize_reaction_roles_db()
+        self.db = bot.db
+        cur = self.db.cursor()
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS reaction_roles (
+                guild_id BIGINT,
+                message_id BIGINT,
+                channel_id BIGINT,
+                roles_json TEXT,
+                PRIMARY KEY (guild_id, message_id)
+            )
+        """)
+        self.db.commit()
+
+    def _panel(self, guild_id, message_id):
+        cur = self.db.cursor(dictionary=True)
+        cur.execute("SELECT * FROM reaction_roles WHERE guild_id = %s AND message_id = %s", (guild_id, message_id))
+        return cur.fetchone()
+
+    def _save_roles(self, guild_id, message_id, roles):
+        cur = self.db.cursor()
+        cur.execute("UPDATE reaction_roles SET roles_json = %s WHERE guild_id = %s AND message_id = %s",
+                    (json.dumps(roles), guild_id, message_id))
+        self.db.commit()
+
+    async def _refresh_panel(self, guild, panel, roles):
+        channel = guild.get_channel(panel["channel_id"])
+        if channel is None:
+            return
+        try:
+            message = await channel.fetch_message(panel["message_id"])
+        except discord.HTTPException:
+            return
+        if not message.embeds or message.author != guild.me:
+            return
+        embed = message.embeds[0]
+        lines = [f"{emoji} → <@&{rid}>" for emoji, rid in roles.items()]
+        field = "\n".join(lines) or "No roles yet."
+        for i, f in enumerate(embed.fields):
+            if f.name == "Roles":
+                embed.set_field_at(i, name="Roles", value=field[:1024], inline=False)
+                break
+        else:
+            embed.add_field(name="Roles", value=field[:1024], inline=False)
+        await message.edit(embed=embed)
 
     @commands.command()
     @commands.has_permissions(manage_messages=True)
     async def createembed(self, ctx, hexcolor: str, *, content: str):
-        try:
-            if not hexcolor.startswith("#") or len(hexcolor) != 7:
-                return await ctx.send("❌ Invalid hex format. Use like `#ffcc00`.")
-            color = discord.Color(int(hexcolor[1:], 16))
-            embed = discord.Embed(description=content, color=color)
-            await ctx.send(embed=embed)
-        except Exception as e:
-            await ctx.send(f"❌ Error: {e}")
-
+        """Post a simple colored embed, e.g. createembed #ffcc00 Hello."""
+        if not HEX.match(hexcolor):
+            return await ctx.send("❌ Invalid hex format. Use something like `#ffcc00`.")
+        await ctx.send(embed=discord.Embed(description=content, color=discord.Color(int(hexcolor.lstrip("#"), 16))))
 
     @commands.command()
     @commands.has_permissions(manage_roles=True)
-    async def reactionpanel(self, ctx, channel_input: str, *, title: str):
-        import re
-
-    
-        match = re.match(r'<#(\d+)>', channel_input)
-        channel_id = int(match.group(1)) if match else int(channel_input)
-
-    
-        channel = ctx.guild.get_channel(channel_id)
-        if channel is None:
-            return await ctx.send("❌ Channel not found or I can't access it.")
-
-    
-        from discord import TextChannel, ForumChannel
-
-        if isinstance(channel, ForumChannel):
-            return await ctx.send("❌ You can't send a reaction panel in a forum channel. Use a text channel instead.")
-
-        if not isinstance(channel, TextChannel):
-            return await ctx.send("❌ Channel must be a text channel.")
-
-        embed = discord.Embed(title=title, description="React to get roles!", color=discord.Color.blurple())
+    @commands.bot_has_permissions(manage_roles=True, add_reactions=True)
+    async def reactionpanel(self, ctx, channel: discord.TextChannel, *, title: str):
+        """Create a reaction-role panel in a channel."""
+        embed = discord.Embed(title=title, description="React below to get a role. Remove your reaction to drop it.",
+                              color=discord.Color.blurple())
         message = await channel.send(embed=embed)
+        cur = self.db.cursor()
+        cur.execute("INSERT INTO reaction_roles (guild_id, message_id, channel_id, roles_json) VALUES (%s, %s, %s, %s)",
+                    (ctx.guild.id, message.id, channel.id, json.dumps({})))
+        self.db.commit()
+        await ctx.send(f"✅ Panel created in {channel.mention} (message ID `{message.id}`). "
+                       f"Now use `{ctx.clean_prefix}addreactionrole {message.id} <emoji> <role>`.")
 
-        sql_cursor.execute("""
-        REPLACE INTO reaction_roles (guild_id, message_id, channel_id, roles_json)
-        VALUES (%s, %s, %s, %s)
-    """, (ctx.guild.id, message.id, channel.id, json.dumps({})))
-        sql_db.commit()
-
-        await ctx.send(f"✅ Reaction role panel created in {channel.mention} (Message ID: `{message.id}`)")
     @commands.command()
     @commands.has_permissions(manage_roles=True)
-    async def addreactionrole(self, ctx, message_id: int, emoji: str, *, role_name: str):
-        role = discord.utils.find(lambda r: r.name.lower() == role_name.lower(), ctx.guild.roles)
-        if not role:
-            return await ctx.send(f"❌ Role '{role_name}' not found.")
-
-        sql_cursor.execute("SELECT * FROM reaction_roles WHERE guild_id = %s AND message_id = %s", (ctx.guild.id, message_id))
-        data = sql_cursor.fetchone()
-        if not data:
-            return await ctx.send("❌ Reaction role panel not found.")
-
-        roles = json.loads(data["roles_json"])
-        roles[emoji] = role.id
-
-        sql_cursor.execute("""
-            UPDATE reaction_roles SET roles_json = %s
-            WHERE guild_id = %s AND message_id = %s
-        """, (json.dumps(roles), ctx.guild.id, message_id))
-        sql_db.commit()
-
-        channel = ctx.guild.get_channel(data["channel_id"])
+    @commands.bot_has_permissions(manage_roles=True, add_reactions=True)
+    async def addreactionrole(self, ctx, message_id: int, emoji: str, *, role: discord.Role):
+        """Link an emoji on a panel to a role."""
+        panel = self._panel(ctx.guild.id, message_id)
+        if not panel:
+            return await ctx.send("❌ Reaction role panel not found. Create one with `reactionpanel`.")
+        if role >= ctx.guild.me.top_role or role.managed:
+            return await ctx.send("❌ I can't give that role. It is managed or above my highest role.")
+        if role >= ctx.author.top_role and ctx.author != ctx.guild.owner:
+            return await ctx.send("❌ You can't hand out a role equal to or above your own.")
+        channel = ctx.guild.get_channel(panel["channel_id"])
         try:
             message = await channel.fetch_message(message_id)
             await message.add_reaction(emoji)
-        except Exception as e:
-            return await ctx.send(f"❌ Failed to add reaction: {e}")
+        except discord.HTTPException:
+            return await ctx.send("❌ I couldn't react with that emoji. Use a standard emoji or one from this server.")
+        roles = json.loads(panel["roles_json"] or "{}")
+        roles[str(discord.PartialEmoji.from_str(emoji))] = role.id
+        self._save_roles(ctx.guild.id, message_id, roles)
+        await self._refresh_panel(ctx.guild, panel, roles)
+        await ctx.send(f"✅ Linked {emoji} to {role.mention}.", allowed_mentions=discord.AllowedMentions.none())
 
-        await ctx.send(f"✅ Linked {emoji} to role `{role.name}`.")
+    @commands.command()
+    @commands.has_permissions(manage_roles=True)
+    async def removereactionrole(self, ctx, message_id: int, emoji: str):
+        """Unlink an emoji from a panel."""
+        panel = self._panel(ctx.guild.id, message_id)
+        if not panel:
+            return await ctx.send("❌ Reaction role panel not found.")
+        roles = json.loads(panel["roles_json"] or "{}")
+        key = str(discord.PartialEmoji.from_str(emoji))
+        if roles.pop(key, None) is None:
+            return await ctx.send("❌ That emoji isn't linked on this panel.")
+        self._save_roles(ctx.guild.id, message_id, roles)
+        channel = ctx.guild.get_channel(panel["channel_id"])
+        try:
+            message = await channel.fetch_message(message_id)
+            await message.clear_reaction(emoji)
+        except discord.HTTPException:
+            pass
+        await self._refresh_panel(ctx.guild, panel, roles)
+        await ctx.send(f"✅ Removed {emoji} from the panel.")
 
     @commands.command()
     @commands.has_permissions(manage_messages=True)
     async def editreactionembed(self, ctx, message_id: int, *, new_desc: str):
-        sql_cursor.execute("SELECT * FROM reaction_roles WHERE guild_id = %s AND message_id = %s", (ctx.guild.id, message_id))
-        data = sql_cursor.fetchone()
-        if not data:
+        """Change the description of a panel embed."""
+        panel = self._panel(ctx.guild.id, message_id)
+        if not panel:
             return await ctx.send("❌ Reaction role panel not found.")
-
-        channel = ctx.guild.get_channel(data["channel_id"])
+        channel = ctx.guild.get_channel(panel["channel_id"])
         message = await channel.fetch_message(message_id)
         if not message.embeds:
             return await ctx.send("❌ No embed found on that message.")
-
         embed = message.embeds[0]
         embed.description = new_desc
         await message.edit(embed=embed)
         await ctx.send("✅ Embed updated.")
 
-    @commands.Cog.listener()
-    async def on_raw_reaction_add(self, payload):
-        if payload.member.bot:
+    async def _toggle(self, payload, add):
+        if payload.guild_id is None or payload.user_id == self.bot.user.id:
             return
-
-        sql_cursor.execute("SELECT * FROM reaction_roles WHERE guild_id = %s AND message_id = %s", (payload.guild_id, payload.message_id))
-        data = sql_cursor.fetchone()
-        if not data:
+        panel = self._panel(payload.guild_id, payload.message_id)
+        if not panel:
             return
-
-        emoji = str(payload.emoji)
-        roles = json.loads(data["roles_json"])
-        role_id = roles.get(emoji)
+        role_id = json.loads(panel["roles_json"] or "{}").get(str(payload.emoji))
         if not role_id:
             return
-
         guild = self.bot.get_guild(payload.guild_id)
-        member = guild.get_member(payload.user_id)
+        member = payload.member if add else None
+        member = member or guild.get_member(payload.user_id)
         role = guild.get_role(role_id)
-        if role:
-            await member.add_roles(role)
+        if member is None or role is None or member.bot:
+            return
+        try:
+            if add and role not in member.roles:
+                await member.add_roles(role, reason="Reaction role")
+            elif not add and role in member.roles:
+                await member.remove_roles(role, reason="Reaction role")
+        except discord.HTTPException:
+            pass
+
+    @commands.Cog.listener()
+    async def on_raw_reaction_add(self, payload):
+        await self._toggle(payload, True)
 
     @commands.Cog.listener()
     async def on_raw_reaction_remove(self, payload):
-        sql_cursor.execute("SELECT * FROM reaction_roles WHERE guild_id = %s AND message_id = %s", (payload.guild_id, payload.message_id))
-        data = sql_cursor.fetchone()
-        if not data:
-            return
+        await self._toggle(payload, False)
 
-        emoji = str(payload.emoji)
-        roles = json.loads(data["roles_json"])
-        role_id = roles.get(emoji)
-        if not role_id:
-            return
+    @commands.Cog.listener()
+    async def on_raw_message_delete(self, payload):
+        if payload.guild_id:
+            cur = self.db.cursor()
+            cur.execute("DELETE FROM reaction_roles WHERE guild_id = %s AND message_id = %s",
+                        (payload.guild_id, payload.message_id))
+            self.db.commit()
 
-        guild = self.bot.get_guild(payload.guild_id)
-        member = guild.get_member(payload.user_id)
-        role = guild.get_role(role_id)
-        if role and member:
-            await member.remove_roles(role)
 
 async def setup(bot):
     await bot.add_cog(ReactionRoles(bot))

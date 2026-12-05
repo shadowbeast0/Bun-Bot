@@ -4,12 +4,14 @@ import random
 import datetime
 
 class LootBoxCog(commands.Cog):
+    category = "BunWars"
+
     def __init__(self, bot):
         self.bot = bot
-        self.loot_drop_loop.start()
-        self.pending_drops = {}  
-        self.last_drop = {}  
+        self.pending_drops = {}
+        self.last_drop = {}
         self.drop_interval = datetime.timedelta(minutes=15)
+        self.loot_drop_loop.start()
 
     def cog_unload(self):
         self.loot_drop_loop.cancel()
@@ -17,7 +19,7 @@ class LootBoxCog(commands.Cog):
     @commands.command(name="setlootchannel")
     @commands.has_permissions(manage_guild=True)
     async def set_loot_channel(self, ctx, channel: discord.TextChannel):
-        """Sets the lootbox drop channel."""
+        """Set the channel where lootboxes drop."""
         db = self.bot.db
         cursor = db.cursor()
         cursor.execute(
@@ -30,14 +32,16 @@ class LootBoxCog(commands.Cog):
     @commands.command(name="forcedrop")
     @commands.has_permissions(manage_guild=True)
     async def force_drop(self, ctx):
-        """Force a lootbox drop."""
-        await self.drop_lootbox(ctx.guild)
-        await ctx.send("📦 A lootbox has been dropped!")
+        """Drop a lootbox right now."""
+        if await self.drop_lootbox(ctx.guild):
+            await ctx.send("📦 A lootbox has been dropped!")
+        else:
+            await ctx.send("❌ Set a loot channel first with `!setlootchannel #channel`.")
 
     @commands.command(name="nextdrop")
     async def next_drop(self, ctx):
-        """Shows time remaining until next lootbox drop."""
-        now = datetime.datetime.utcnow()
+        """Show the time until the next lootbox drop."""
+        now = datetime.datetime.now(datetime.timezone.utc)
         last = self.last_drop.get(ctx.guild.id)
         if not last:
             await ctx.send("📦 A drop hasn't occurred yet.")
@@ -67,11 +71,11 @@ class LootBoxCog(commands.Cog):
         cursor.execute("SELECT channel_id FROM lootbox_channel WHERE guild_id = %s", (guild.id,))
         result = cursor.fetchone()
         if not result:
-            return  
+            return False
 
         channel = guild.get_channel(result["channel_id"])
         if not channel:
-            return
+            return False
 
         
         tier_weights = {
@@ -94,7 +98,7 @@ class LootBoxCog(commands.Cog):
 
         item = random.choice(weighted_items)
         self.pending_drops[guild.id] = item  
-        self.last_drop[guild.id] = datetime.datetime.utcnow()
+        self.last_drop[guild.id] = datetime.datetime.now(datetime.timezone.utc)
 
         embed = discord.Embed(
             title="🎁 Lootbox Dropped!",
@@ -105,11 +109,12 @@ class LootBoxCog(commands.Cog):
         embed.set_footer(text="First come, first served!")
 
         await channel.send(embed=embed)
+        return True
 
     @commands.command(name="pickup")
     async def pickup(self, ctx):
-        """Pick up the currently available lootbox item."""
-        item = self.pending_drops.get(ctx.guild.id)
+        """Claim the current lootbox drop."""
+        item = self.pending_drops.pop(ctx.guild.id, None)
         if not item:
             await ctx.send("❌ There's no lootbox to pick up right now.")
             return
@@ -126,13 +131,12 @@ class LootBoxCog(commands.Cog):
             cursor.execute("INSERT INTO user_inventory (user_id, item_id, count) VALUES (%s, %s, 1)", (ctx.author.id, item['id']))
 
         db.commit()
-        del self.pending_drops[ctx.guild.id]
 
         await ctx.send(f"🎉 {ctx.author.mention} picked up **{item['name']}**!")
 
     @commands.command(name="inventory")
     async def inventory(self, ctx, page: int = 1, member: discord.Member = None):
-        """Shows the inventory of the user, 5 items per page. Use !inventory 2 for page 2."""
+        """Show your (or someone's) BunWars inventory, 5 items per page."""
         member = member or ctx.author
         db = self.bot.db
         cursor = db.cursor(dictionary=True)
@@ -174,7 +178,7 @@ class LootBoxCog(commands.Cog):
                 value=f"🗡️ {item['attack']} | 🛡️ {item['defense']}\n{item['description']}",
                 inline=False
             )
-        embed.set_thumbnail(url=member.avatar.url if member.avatar else discord.Embed.Empty)
+        embed.set_thumbnail(url=member.display_avatar.url)
 
         await ctx.send(embed=embed)
 

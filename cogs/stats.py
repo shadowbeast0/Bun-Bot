@@ -3,10 +3,12 @@ from discord.ext import commands, tasks
 from discord.utils import get
 
 class AdminStats(commands.Cog):
+    category = "Server Setup"
+
     def __init__(self, bot):
         self.bot = bot
-        self.stats_updater.start()
         self.initialize_stats_table()
+        self.stats_updater.start()
 
     def cog_unload(self):
         self.stats_updater.cancel()
@@ -29,7 +31,7 @@ class AdminStats(commands.Cog):
     @commands.command()
     @is_admin()
     async def stats(self, ctx):
-        """Create locked VCs showing total members and boosters count."""
+        """Create locked voice channels that show member and booster counts."""
         guild = ctx.guild
         total_members = guild.member_count
         boosters = len(guild.premium_subscribers)
@@ -69,8 +71,8 @@ class AdminStats(commands.Cog):
                 if boosters_channel and boosters_channel.name != f"Server Boosters: {boosters}":
                     await boosters_channel.edit(name=f"Server Boosters: {boosters}")
 
-            except Exception as e:
-                print(f"[Stats Update Error] {e}")
+            except discord.HTTPException:
+                continue
 
     @stats_updater.before_loop
     async def before_stats_updater(self):
@@ -79,7 +81,7 @@ class AdminStats(commands.Cog):
     @commands.command()
     @is_admin()
     async def statsip(self, ctx, *, text: str):
-        """Create a locked VC showing the given text (like an IP)."""
+        """Create a locked voice channel showing custom text, like a server IP."""
         guild = ctx.guild
         vc_name = text.strip()
 

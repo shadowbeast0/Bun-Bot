@@ -2,18 +2,20 @@ import discord
 from discord.ext import commands
 
 class Deck(commands.Cog):
+    category = "BunWars"
+
     def __init__(self, bot):
         self.bot = bot
 
     @commands.command(name="setdeck")
     async def set_deck(self, ctx, idx1: int, idx2: int, idx3: int):
-        """Set your duel deck by choosing item numbers from your inventory (e.g., !setdeck 1 2 3)"""
+        """Pick 3 items from your inventory by number for duels, e.g. setdeck 1 2 3."""
         db = self.bot.db
         cursor = db.cursor(dictionary=True)
 
         
         cursor.execute("""
-            SELECT li.id, li.name, li.tier
+            SELECT li.id, li.name, li.tier, ui.count
             FROM user_inventory ui
             JOIN loot_items li ON ui.item_id = li.id
             WHERE ui.user_id = %s
@@ -28,13 +30,16 @@ class Deck(commands.Cog):
         tier_order = {'legendary': 5, 'mythic': 4, 'rare': 3, 'uncommon': 2, 'common': 1}
         items.sort(key=lambda i: (-tier_order.get(i['tier'], 0), i['name']))
 
-        try:
-            selected = [items[idx1-1], items[idx2-1], items[idx3-1]]
-        except IndexError:
+        indexes = [idx1, idx2, idx3]
+        if any(i < 1 or i > len(items) for i in indexes):
             await ctx.send("❌ One or more numbers are out of range. Check your inventory with `!inventory`.")
             return
+        selected = [items[i - 1] for i in indexes]
+        for item in selected:
+            if sum(1 for other in selected if other["id"] == item["id"]) > item["count"]:
+                await ctx.send(f"❌ You only own {item['count']}x **{item['name']}**.")
+                return
 
-        
         item_ids = [i["id"] for i in selected]
         cursor.execute("""
             INSERT INTO user_deck (user_id, slot1, slot2, slot3)

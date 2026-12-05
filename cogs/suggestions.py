@@ -1,231 +1,245 @@
-import discord
-from discord.ext import commands
-from discord import app_commands
-from discord.ui import Modal, TextInput, View, Button
-import mysql.connector
-import os
-from dotenv import load_dotenv
 from datetime import datetime, timedelta, timezone
+from typing import Optional
 
-load_dotenv()
+import discord
+from discord import app_commands
+from discord.ext import commands
 
+from utils.helpers import format_duration, is_mod, truncate
 
-sql_db = mysql.connector.connect(
-    user=os.getenv("MYSQL_USER"),
-    password=os.getenv("MYSQL_PASSWORD"),
-    host=os.getenv("MYSQL_HOST"),
-    database=os.getenv("MYSQL_DB")
-)
-sql_cursor = sql_db.cursor(dictionary=True)
-
-
-sql_cursor.execute("""
-    CREATE TABLE IF NOT EXISTS suggestions (
-        id INT AUTO_INCREMENT PRIMARY KEY,
-        user_id BIGINT,
-        guild_id BIGINT,
-        ign VARCHAR(100),
-        platform VARCHAR(100),
-        content TEXT,
-        message_id BIGINT,
-        timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
-    ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
-""")
-sql_cursor.execute("""
-    CREATE TABLE IF NOT EXISTS suggestion_channels (
-        guild_id BIGINT PRIMARY KEY,
-        channel_id BIGINT
-    )
-""")
-sql_cursor.execute("""
-    CREATE TABLE IF NOT EXISTS suggestion_votes (
-        message_id BIGINT,
-        user_id BIGINT,
-        vote ENUM('up', 'down', 'neutral'),
-        PRIMARY KEY (message_id, user_id)
-    )
-""")
-sql_db.commit()
-
-try:
-    sql_cursor.execute("ALTER TABLE suggestions ADD COLUMN message_id BIGINT")
-    sql_db.commit()
-    print("[Database] 'message_id' column added to 'suggestions' table.")
-except mysql.connector.errors.ProgrammingError as e:
-    if "Duplicate column name" in str(e):
-        print("[Database] 'message_id' column already exists.")
-    else:
-        raise
+COOLDOWN = timedelta(hours=24)
+STATUS = {
+    "approved": ("✅ Approved", discord.Color.green()),
+    "denied": ("❌ Denied", discord.Color.red()),
+    "considered": ("🤔 Under consideration", discord.Color.gold()),
+}
 
 
-collation_fix_queries = [
-    "ALTER TABLE suggestions CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci",
-    "ALTER TABLE suggestion_channels CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci",
-    "ALTER TABLE suggestion_votes CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci"
-]
-
-for query in collation_fix_queries:
-    try:
-        sql_cursor.execute(query)
-    except mysql.connector.errors.DatabaseError as e:
-        if "collation" in str(e).lower() or "convert to character set" in str(e).lower():
-            print(f"[Collation Fix] {query} failed or already applied.")
-        else:
-            raise  
-
-sql_db.commit()
-
-class SuggestionVoteView(View):
-    def __init__(self, message_id):
+class SuggestionVoteView(discord.ui.View):
+    def __init__(self, cog):
         super().__init__(timeout=None)
-        self.message_id = message_id
+        self.cog = cog
 
-    async def update_vote_embed(self, interaction: discord.Interaction):
-        message = await interaction.channel.fetch_message(self.message_id)
-        embed = message.embeds[0]
-
-        
-        sql_cursor.execute("""
-            SELECT vote, COUNT(*) as count FROM suggestion_votes
-            WHERE message_id = %s GROUP BY vote
-        """, (self.message_id,))
-        results = {row['vote']: row['count'] for row in sql_cursor.fetchall()}
-        up = results.get("up", 0)
-        down = results.get("down", 0)
-        neutral = results.get("neutral", 0)
-
-        
-        field_name = "Community Votes"
-        value = f"✅ {up} | ❌ {down} | 😐 {neutral}"
+    async def _vote(self, interaction, vote):
+        db = self.cog.db
+        message_id = interaction.message.id
+        cur = db.cursor(dictionary=True)
+        cur.execute("SELECT vote FROM suggestion_votes WHERE message_id = %s AND user_id = %s",
+                    (message_id, interaction.user.id))
+        row = cur.fetchone()
+        cur.execute("DELETE FROM suggestion_votes WHERE message_id = %s AND user_id = %s",
+                    (message_id, interaction.user.id))
+        if not row or row["vote"] != vote:
+            cur.execute("INSERT INTO suggestion_votes (message_id, user_id, vote) VALUES (%s, %s, %s)",
+                        (message_id, interaction.user.id, vote))
+        db.commit()
+        embed = interaction.message.embeds[0]
+        value = self.cog.vote_summary(message_id)
         for i, field in enumerate(embed.fields):
-            if field.name == field_name:
-                embed.set_field_at(i, name=field_name, value=value, inline=False)
+            if field.name == "Community Votes":
+                embed.set_field_at(i, name="Community Votes", value=value, inline=False)
                 break
         else:
-            embed.add_field(name=field_name, value=value, inline=False)
-
-        await message.edit(embed=embed, view=self)
-
-    async def handle_vote(self, interaction: discord.Interaction, vote: str):
-        
-        sql_cursor.execute("""
-            INSERT INTO suggestion_votes (message_id, user_id, vote)
-            VALUES (%s, %s, %s)
-            ON DUPLICATE KEY UPDATE vote = VALUES(vote)
-        """, (self.message_id, interaction.user.id, vote))
-        sql_db.commit()
-
-        await self.update_vote_embed(interaction)
-        await interaction.response.defer()
+            embed.add_field(name="Community Votes", value=value, inline=False)
+        await interaction.response.edit_message(embed=embed, view=self)
 
     @discord.ui.button(label="✅", style=discord.ButtonStyle.success, custom_id="suggestion_upvote")
-    async def upvote(self, interaction: discord.Interaction, button: Button):
-        await self.handle_vote(interaction, "up")
+    async def upvote(self, interaction, button):
+        await self._vote(interaction, "up")
 
-    @discord.ui.button(label="✖", style=discord.ButtonStyle.danger, custom_id="suggestion_downvote")  
-    async def downvote(self, interaction: discord.Interaction, button: Button):
-        await self.handle_vote(interaction, "down")
+    @discord.ui.button(label="✖", style=discord.ButtonStyle.danger, custom_id="suggestion_downvote")
+    async def downvote(self, interaction, button):
+        await self._vote(interaction, "down")
 
     @discord.ui.button(label="😐", style=discord.ButtonStyle.secondary, custom_id="suggestion_neutral")
-    async def neutral(self, interaction: discord.Interaction, button: Button):
-        await self.handle_vote(interaction, "neutral")
+    async def neutral(self, interaction, button):
+        await self._vote(interaction, "neutral")
 
-class SuggestionModal(Modal, title="Submit a Suggestion"):
-    def __init__(self, bot):
+
+class SuggestionModal(discord.ui.Modal, title="Submit a Suggestion"):
+    ign = discord.ui.TextInput(label="Your In-Game Name", placeholder="e.g. ByteHero", required=False, max_length=100)
+    platform = discord.ui.TextInput(label="Platform (e.g. Discord, Bedwars)", required=False, max_length=100)
+    suggestion = discord.ui.TextInput(label="Your Suggestion", style=discord.TextStyle.paragraph, max_length=1000)
+
+    def __init__(self, cog):
         super().__init__()
-        self.bot = bot
+        self.cog = cog
 
-        self.ign = TextInput(label="Your In-Game Name", placeholder="e.g. ByteHero", required=True)
-        self.platform = TextInput(label="Platform (e.g. Discord, Bedwars)", required=True)
-        self.suggestion = TextInput(label="Your Suggestion", style=discord.TextStyle.paragraph, required=True, max_length=1000)
-
-        self.add_item(self.ign)
-        self.add_item(self.platform)
-        self.add_item(self.suggestion)
-
-    async def on_submit(self, interaction: discord.Interaction):
-        ign = self.ign.value
-        platform = self.platform.value
-        content = self.suggestion.value
-
-        
-        sql_cursor.execute("""
-            SELECT timestamp FROM suggestions
-            WHERE user_id = %s AND guild_id = %s
-            ORDER BY timestamp DESC LIMIT 1
-        """, (interaction.user.id, interaction.guild.id))
-        last = sql_cursor.fetchone()
-        if last:
-            last_time = last["timestamp"].replace(tzinfo=timezone.utc)
-            now = datetime.now(timezone.utc)
-            cooldown = timedelta(hours=24)
-            if (last_time + cooldown) > now:
-                remaining = (last_time + cooldown) - now
-                hours, rem = divmod(int(remaining.total_seconds()), 3600)
-                minutes, _ = divmod(rem, 60)
-                return await interaction.response.send_message(
-                    f"⏳ You can submit your next suggestion in `{hours}h {minutes}m`.",
-                    ephemeral=True
-                )
-
-        
-        sql_cursor.execute("SELECT channel_id FROM suggestion_channels WHERE guild_id = %s", (interaction.guild.id,))
-        channel_data = sql_cursor.fetchone()
-        if not channel_data:
-            return await interaction.response.send_message("❌ Suggestions channel not set. Please ask an admin.", ephemeral=True)
-
-        channel = interaction.guild.get_channel(channel_data["channel_id"])
-        if not channel:
-            return await interaction.response.send_message("❌ Suggestions channel not found.", ephemeral=True)
-
-        
-        embed = discord.Embed(title="💡 New Suggestion", color=discord.Color.blue())
-        embed.add_field(name="IGN", value=ign, inline=True)
-        embed.add_field(name="Platform", value=platform, inline=True)
-        embed.add_field(name="Suggestion", value=content, inline=False)
-        embed.set_footer(text=f"User ID: {interaction.user.id} • {interaction.user}")
-
-        message = await channel.send(embed=embed)
-        view = SuggestionVoteView(message.id)
-        await message.edit(view=view)
-
-        
-        sql_cursor.execute("""
-            INSERT INTO suggestions (user_id, guild_id, ign, platform, content, message_id)
-            VALUES (%s, %s, %s, %s, %s, %s)
-        """, (interaction.user.id, interaction.guild.id, ign, platform, content, message.id))
-        sql_db.commit()
-
-        await interaction.response.send_message("✅ Your suggestion has been submitted!", ephemeral=True)
+    async def on_submit(self, interaction):
+        result = await self.cog.submit(interaction.guild, interaction.user, self.suggestion.value,
+                                       self.ign.value or None, self.platform.value or None)
+        await interaction.response.send_message(result, ephemeral=True)
 
 
 class Suggestions(commands.Cog):
+    category = "Community"
+
     def __init__(self, bot):
         self.bot = bot
+        self.db = bot.db
+        cur = self.db.cursor()
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS suggestions (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                user_id BIGINT,
+                guild_id BIGINT,
+                ign VARCHAR(100),
+                platform VARCHAR(100),
+                content TEXT,
+                message_id BIGINT,
+                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
+            ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS suggestion_channels (
+                guild_id BIGINT PRIMARY KEY,
+                channel_id BIGINT
+            )
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS suggestion_votes (
+                message_id BIGINT,
+                user_id BIGINT,
+                vote ENUM('up', 'down', 'neutral'),
+                PRIMARY KEY (message_id, user_id)
+            )
+        """)
+        self.db.commit()
+        self.db.add_column("suggestions", "message_id", "BIGINT")
+        self.db.add_column("suggestions", "status", "VARCHAR(20)")
+        self.vote_view = SuggestionVoteView(self)
+
+    async def cog_load(self):
+        self.bot.add_view(self.vote_view)
+
+    def vote_summary(self, message_id):
+        cur = self.db.cursor(dictionary=True)
+        cur.execute("SELECT vote, COUNT(*) AS n FROM suggestion_votes WHERE message_id = %s GROUP BY vote",
+                    (message_id,))
+        counts = {row["vote"]: row["n"] for row in cur.fetchall()}
+        return f"✅ {counts.get('up', 0)} | ❌ {counts.get('down', 0)} | 😐 {counts.get('neutral', 0)}"
+
+    async def submit(self, guild, user, content, ign=None, platform=None):
+        cur = self.db.cursor(dictionary=True)
+        cur.execute("SELECT timestamp FROM suggestions WHERE user_id = %s AND guild_id = %s "
+                    "ORDER BY timestamp DESC LIMIT 1", (user.id, guild.id))
+        last = cur.fetchone()
+        if last and last["timestamp"] and not user.guild_permissions.manage_guild:
+            last_time = last["timestamp"]
+            if isinstance(last_time, str):
+                last_time = datetime.fromisoformat(last_time)
+            last_time = last_time.replace(tzinfo=timezone.utc)
+            remaining = last_time + COOLDOWN - datetime.now(timezone.utc)
+            if remaining.total_seconds() > 0:
+                return f"⏳ You can send your next suggestion in {format_duration(remaining.total_seconds())}."
+        cur.execute("SELECT channel_id FROM suggestion_channels WHERE guild_id = %s", (guild.id,))
+        row = cur.fetchone()
+        channel = guild.get_channel(row["channel_id"]) if row else None
+        if channel is None:
+            return "❌ The suggestions channel isn't set up yet. Ask an admin to run `setsuggestchannel`."
+        cur.execute("SELECT COUNT(*) AS n FROM suggestions WHERE guild_id = %s", (guild.id,))
+        number = cur.fetchone()["n"] + 1
+        embed = discord.Embed(title=f"💡 Suggestion #{number}", description=truncate(content, 4000),
+                              color=discord.Color.blue(), timestamp=discord.utils.utcnow())
+        embed.set_author(name=str(user), icon_url=user.display_avatar.url)
+        if ign:
+            embed.add_field(name="IGN", value=ign, inline=True)
+        if platform:
+            embed.add_field(name="Platform", value=platform, inline=True)
+        embed.add_field(name="Community Votes", value="✅ 0 | ❌ 0 | 😐 0", inline=False)
+        embed.set_footer(text=f"User ID: {user.id}")
+        try:
+            message = await channel.send(embed=embed, view=self.vote_view)
+        except discord.HTTPException:
+            return "❌ I can't post in the suggestions channel. Check my permissions there."
+        cur.execute("INSERT INTO suggestions (user_id, guild_id, ign, platform, content, message_id, timestamp) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                    (user.id, guild.id, ign, platform, content, message.id, datetime.now(timezone.utc)))
+        self.db.commit()
+        try:
+            thread = await message.create_thread(name=f"Suggestion #{number} discussion")
+            await thread.send(f"Discuss suggestion #{number} here.")
+        except discord.HTTPException:
+            pass
+        return f"✅ Your suggestion was posted in {channel.mention}!"
 
     @app_commands.command(name="suggest", description="Submit a suggestion")
-    async def suggest(self, interaction: discord.Interaction):
-        await interaction.response.send_modal(SuggestionModal(self.bot))
+    @app_commands.guild_only()
+    async def suggest_slash(self, interaction):
+        await interaction.response.send_modal(SuggestionModal(self))
+
+    @commands.command(name="suggest")
+    @commands.guild_only()
+    async def suggest_prefix(self, ctx, *, suggestion: str):
+        """Send a suggestion to the suggestions channel (or use /suggest for a form)."""
+        result = await self.submit(ctx.guild, ctx.author, suggestion)
+        await ctx.send(result)
+        if result.startswith("✅"):
+            try:
+                await ctx.message.delete()
+            except discord.HTTPException:
+                pass
 
     @commands.command()
-    @commands.has_permissions(administrator=True)
+    @commands.has_permissions(manage_guild=True)
     async def setsuggestchannel(self, ctx, channel: discord.TextChannel):
-        sql_cursor.execute("""
-            REPLACE INTO suggestion_channels (guild_id, channel_id)
-            VALUES (%s, %s)
-        """, (ctx.guild.id, channel.id))
-        sql_db.commit()
+        """Set the channel where suggestions are posted."""
+        cur = self.db.cursor()
+        cur.execute("DELETE FROM suggestion_channels WHERE guild_id = %s", (ctx.guild.id,))
+        cur.execute("INSERT INTO suggestion_channels (guild_id, channel_id) VALUES (%s, %s)", (ctx.guild.id, channel.id))
+        self.db.commit()
         await ctx.send(f"✅ Suggestions will now be sent to {channel.mention}.")
 
-    @commands.Cog.listener()
-    async def on_ready(self):
-        
-        sql_cursor.execute("SELECT message_id FROM suggestions WHERE timestamp >= NOW() - INTERVAL 14 DAY")
-        for row in sql_cursor.fetchall():
-            view = SuggestionVoteView(row["message_id"])
-            self.bot.add_view(view, message_id=row["message_id"])
+    async def _set_status(self, ctx, message_id, status, reason):
+        cur = self.db.cursor(dictionary=True)
+        cur.execute("SELECT * FROM suggestions WHERE guild_id = %s AND message_id = %s", (ctx.guild.id, message_id))
+        row = cur.fetchone()
+        if not row:
+            return await ctx.send("❌ No suggestion with that message ID.")
+        cur.execute("SELECT channel_id FROM suggestion_channels WHERE guild_id = %s", (ctx.guild.id,))
+        conf = cur.fetchone()
+        channel = ctx.guild.get_channel(conf["channel_id"]) if conf else None
+        try:
+            message = await channel.fetch_message(message_id)
+        except (AttributeError, discord.HTTPException):
+            return await ctx.send("❌ I couldn't find that suggestion message anymore.")
+        label, color = STATUS[status]
+        embed = message.embeds[0]
+        embed.color = color
+        for i, field in enumerate(embed.fields):
+            if field.name == "Status":
+                embed.remove_field(i)
+                break
+        embed.add_field(name="Status", value=f"{label} by {ctx.author.mention}\n{truncate(reason or 'No reason given', 900)}",
+                        inline=False)
+        await message.edit(embed=embed, view=None if status != "considered" else self.vote_view)
+        cur.execute("UPDATE suggestions SET status = %s WHERE id = %s", (status, row["id"]))
+        self.db.commit()
+        author = ctx.guild.get_member(row["user_id"])
+        if author:
+            try:
+                await author.send(f"Your suggestion in **{ctx.guild.name}** was marked **{label}**.\n{message.jump_url}")
+            except discord.HTTPException:
+                pass
+        await ctx.send(f"{label}: suggestion updated.")
 
+    @commands.command()
+    @is_mod()
+    async def approve(self, ctx, message_id: int, *, reason: Optional[str] = None):
+        """Mark a suggestion as approved."""
+        await self._set_status(ctx, message_id, "approved", reason)
 
+    @commands.command()
+    @is_mod()
+    async def deny(self, ctx, message_id: int, *, reason: Optional[str] = None):
+        """Mark a suggestion as denied."""
+        await self._set_status(ctx, message_id, "denied", reason)
+
+    @commands.command()
+    @is_mod()
+    async def consider(self, ctx, message_id: int, *, reason: Optional[str] = None):
+        """Mark a suggestion as under consideration."""
+        await self._set_status(ctx, message_id, "considered", reason)
 
 
 async def setup(bot):

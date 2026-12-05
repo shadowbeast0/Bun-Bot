@@ -1,159 +1,124 @@
+from typing import Optional
+
 import discord
+from discord import app_commands
 from discord.ext import commands
-from discord.utils import get
-import os
-import mysql.connector
-from dotenv import load_dotenv
 
-load_dotenv()
+from utils.helpers import format_duration, is_mod, parse_duration
 
+MAX_SLOWMODE = 21600
 
-MYSQL_USER = os.getenv("MYSQL_USER")
-MYSQL_PASSWORD = os.getenv("MYSQL_PASSWORD")
-MYSQL_HOST = os.getenv("MYSQL_HOST")
-MYSQL_DB = os.getenv("MYSQL_DB")
-
-db = mysql.connector.connect(
-    user=MYSQL_USER,
-    password=MYSQL_PASSWORD,
-    host=MYSQL_HOST,
-    database=MYSQL_DB
-)
-cursor = db.cursor()
-
-
-cursor.execute("""
-CREATE TABLE IF NOT EXISTS mod_roles (
-    guild_id BIGINT PRIMARY KEY,
-    roles TEXT
-)
-""")
-cursor.execute("""
-CREATE TABLE IF NOT EXISTS default_roles (
-    guild_id BIGINT PRIMARY KEY,
-    role_ids TEXT
-)
-""")
-
-
-try:
-    cursor.execute("SELECT role_ids FROM default_roles LIMIT 1")
-    cursor.fetchone()  
-except mysql.connector.errors.ProgrammingError:
-    cursor.execute("ALTER TABLE default_roles CHANGE COLUMN role_id role_ids TEXT")
-
-db.commit()
-
-
-def is_mod():
-    async def predicate(ctx):
-        mod_role_names = ["Moderator"]
-        cursor.execute("SELECT roles FROM mod_roles WHERE guild_id = %s", (ctx.guild.id,))
-        result = cursor.fetchone()
-        if result and result[0]:
-            mod_role_names += result[0].split(",")
-
-        user_role_names = [r.name for r in ctx.author.roles]
-        return ctx.author.guild_permissions.administrator or any(name in user_role_names for name in mod_role_names)
-    return commands.check(predicate)
 
 class ChannelControl(commands.Cog):
+    category = "Channels"
+
     def __init__(self, bot):
         self.bot = bot
+        self.db = bot.db
+        cur = self.db.cursor()
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS default_roles (
+                guild_id BIGINT PRIMARY KEY,
+                role_ids TEXT
+            )
+        """)
+        self.db.commit()
 
     def get_default_roles(self, guild):
-        cursor.execute("SELECT role_ids FROM default_roles WHERE guild_id = %s", (guild.id,))
-        result = cursor.fetchone()
-        if result and result[0]:
-            role_ids = [int(rid) for rid in result[0].split(",")]
-            return [get(guild.roles, id=rid) for rid in role_ids if get(guild.roles, id=rid)]
-        return []
+        cur = self.db.cursor(dictionary=True)
+        cur.execute("SELECT role_ids FROM default_roles WHERE guild_id = %s", (guild.id,))
+        row = cur.fetchone()
+        roles = []
+        if row and row["role_ids"]:
+            for rid in row["role_ids"].split(","):
+                role = guild.get_role(int(rid)) if rid.strip().isdigit() else None
+                if role:
+                    roles.append(role)
+        return roles or [guild.default_role]
+
+    async def _apply(self, ctx, channel, **changes):
+        for role in self.get_default_roles(ctx.guild):
+            overwrite = channel.overwrites_for(role)
+            for key, value in changes.items():
+                setattr(overwrite, key, value)
+            await channel.set_permissions(role, overwrite=overwrite, reason=f"{ctx.author}")
+
+    @commands.hybrid_command()
+    @is_mod()
+    @commands.bot_has_permissions(manage_channels=True)
+    @app_commands.describe(delay="Seconds or a duration like 30s, 5m, 1h. Use 0 or off to disable.")
+    async def slowmode(self, ctx, delay: str = "0", channel: Optional[discord.TextChannel] = None):
+        """Set the slowmode delay for a channel (0 or off disables it)."""
+        channel = channel or ctx.channel
+        seconds = 0 if delay.lower() in ("off", "0", "none") else parse_duration(delay)
+        if seconds == 0 and delay.lower() not in ("off", "0", "none"):
+            return await ctx.send("❌ Use seconds or a duration like `10s`, `5m`, `1h`.", ephemeral=True)
+        if seconds > MAX_SLOWMODE:
+            return await ctx.send("❌ Slowmode can't be longer than 6 hours.", ephemeral=True)
+        await channel.edit(slowmode_delay=seconds)
+        if seconds:
+            await ctx.send(f"🐌 Slowmode in {channel.mention} set to **{format_duration(seconds)}**.")
+        else:
+            await ctx.send(f"🐇 Slowmode disabled in {channel.mention}.")
+
+    @commands.hybrid_command()
+    @is_mod()
+    @commands.bot_has_permissions(manage_roles=True)
+    async def lock(self, ctx, channel: Optional[discord.TextChannel] = None):
+        """Stop the default roles from sending messages in a channel."""
+        channel = channel or ctx.channel
+        await self._apply(ctx, channel, send_messages=False, send_messages_in_threads=False)
+        await ctx.send(f"🔒 {channel.mention} locked.")
+
+    @commands.hybrid_command()
+    @is_mod()
+    @commands.bot_has_permissions(manage_roles=True)
+    async def unlock(self, ctx, channel: Optional[discord.TextChannel] = None):
+        """Let the default roles send messages again."""
+        channel = channel or ctx.channel
+        await self._apply(ctx, channel, send_messages=None, send_messages_in_threads=None)
+        await ctx.send(f"🔓 {channel.mention} unlocked.")
 
     @commands.command()
     @is_mod()
-    async def slowmode(self, ctx, seconds: int):
-        await ctx.channel.edit(slowmode_delay=seconds)
-        await ctx.send(f"🐌 Set slowmode to {seconds} seconds.")
+    @commands.bot_has_permissions(manage_roles=True)
+    async def hide(self, ctx, channel: Optional[discord.TextChannel] = None):
+        """Hide a channel from the default roles."""
+        channel = channel or ctx.channel
+        await self._apply(ctx, channel, view_channel=False)
+        await ctx.send(f"🙈 {channel.mention} hidden.")
 
     @commands.command()
     @is_mod()
-    async def lock(self, ctx):
-        default_roles = self.get_default_roles(ctx.guild)
-        if not default_roles:
-            return await ctx.send("❌ No default roles set. Use `!defaultrole @role1 @role2 ...` to set them.")
-        for role in default_roles:
-            overwrite = ctx.channel.overwrites_for(role)
-            overwrite.send_messages = False
-            if overwrite.view_channel is None:
-                overwrite.view_channel = True  
-            await ctx.channel.set_permissions(role, overwrite=overwrite)
-        await ctx.send("🔒 Channel locked. Selected roles cannot send messages.")
-
-    @commands.command()
-    @is_mod()
-    async def unlock(self, ctx):
-        default_roles = self.get_default_roles(ctx.guild)
-        if not default_roles:
-            return await ctx.send("❌ No default roles set. Use `!defaultrole @role1 @role2 ...` to set them.")
-        for role in default_roles:
-            overwrite = ctx.channel.overwrites_for(role)
-            overwrite.send_messages = True
-            if overwrite.view_channel is None:
-                overwrite.view_channel = True  
-            await ctx.channel.set_permissions(role, overwrite=overwrite)
-        await ctx.send("🔓 Channel unlocked. Selected roles can send messages.")
-
-    @commands.command()
-    @is_mod()
-    async def hide(self, ctx):
-        default_roles = self.get_default_roles(ctx.guild)
-        if not default_roles:
-            return await ctx.send("❌ No default roles set. Use `!defaultrole @role1 @role2 ...` to set them.")
-        for role in default_roles:
-            overwrite = ctx.channel.overwrites_for(role)
-            overwrite.view_channel = False
-            await ctx.channel.set_permissions(role, overwrite=overwrite)
-        await ctx.send("🙈 Channel hidden from default roles.")
-
-    @commands.command()
-    @is_mod()
-    async def unhide(self, ctx):
-        default_roles = self.get_default_roles(ctx.guild)
-        if not default_roles:
-            return await ctx.send("❌ No default roles set. Use `!defaultrole @role1 @role2 ...` to set them.")
-        for role in default_roles:
-            overwrite = ctx.channel.overwrites_for(role)
-            overwrite.view_channel = True
-            await ctx.channel.set_permissions(role, overwrite=overwrite)
-        await ctx.send("👀 Channel visible to default roles.")
+    @commands.bot_has_permissions(manage_roles=True)
+    async def unhide(self, ctx, channel: Optional[discord.TextChannel] = None):
+        """Make a hidden channel visible to the default roles again."""
+        channel = channel or ctx.channel
+        await self._apply(ctx, channel, view_channel=None)
+        await ctx.send(f"👀 {channel.mention} visible again.")
 
     @commands.command()
     @commands.has_permissions(administrator=True)
     async def defaultrole(self, ctx, *roles: discord.Role):
+        """Choose which roles lock/hide affect (defaults to @everyone)."""
         if not roles:
-            return await ctx.send("❌ Please mention at least one role.")
-        role_ids_str = ",".join(str(role.id) for role in roles)
-        cursor.execute("""
-            INSERT INTO default_roles (guild_id, role_ids)
-            VALUES (%s, %s)
-            ON DUPLICATE KEY UPDATE role_ids = VALUES(role_ids)
-        """, (ctx.guild.id, role_ids_str))
-        db.commit()
-        mentions = ", ".join(role.mention for role in roles)
-        await ctx.send(f"✅ Default roles set to: {mentions}")
+            return await ctx.send("❌ Mention at least one role.")
+        cur = self.db.cursor()
+        cur.execute("DELETE FROM default_roles WHERE guild_id = %s", (ctx.guild.id,))
+        cur.execute("INSERT INTO default_roles (guild_id, role_ids) VALUES (%s, %s)",
+                    (ctx.guild.id, ",".join(str(r.id) for r in roles)))
+        self.db.commit()
+        await ctx.send(f"✅ Lock/hide will now affect: {', '.join(r.mention for r in roles)}")
 
     @commands.command()
     @commands.has_permissions(manage_channels=True)
+    @commands.bot_has_permissions(manage_channels=True)
     async def rename(self, ctx, *, new_name: str):
-        """Renames the current channel."""
-        try:
-          old_name = ctx.channel.name
-          await ctx.channel.edit(name=new_name)
-          await ctx.send(f"✏️ Renamed channel from `{old_name}` to `{new_name}`.")
-        except discord.Forbidden:
-          await ctx.send("❌ I don’t have permission to rename this channel.")
-        except discord.HTTPException as e:
-          await ctx.send(f"❌ Failed to rename channel: {e}")
+        """Rename the current channel."""
+        old_name = ctx.channel.name
+        await ctx.channel.edit(name=new_name[:100])
+        await ctx.send(f"✏️ Renamed channel from `{old_name}` to `{ctx.channel.name}`.")
+
 
 async def setup(bot):
     await bot.add_cog(ChannelControl(bot))

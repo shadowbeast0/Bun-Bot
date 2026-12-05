@@ -3,16 +3,15 @@ from discord.ext import commands
 import re
 
 class Announce(commands.Cog):
+    category = "Server Setup"
+
     def __init__(self, bot):
         self.bot = bot
 
     @commands.command(name="announce")
     @commands.is_owner()  
     async def announce(self, ctx, channel: discord.TextChannel, *, content: str):
-        """
-        Send a stealth embed to a channel as if it's a normal message.
-        Supports: ping: @user / ping: username / ping: user_id / ping: @everyone / @here
-        """
+        """Post an embed announcement in a channel. Add `ping: @user` at the end to ping someone."""
 
         ping_target = None
 
@@ -43,7 +42,7 @@ class Announce(commands.Cog):
 
         
         if ping_target:
-            await channel.send(ping_target)
+            await channel.send(ping_target, allowed_mentions=discord.AllowedMentions.all())
 
         
         embed = discord.Embed(

@@ -2,89 +2,43 @@ import discord
 from discord.ext import commands
 
 class ProfileCog(commands.Cog):
+    category = "BunWars"
+
     def __init__(self, bot):
         self.bot = bot
 
-    def get_tier_order(self, tier):
-        return {
-            "legendary": 5,
-            "mythic": 4,
-            "rare": 3,
-            "uncommon": 2,
-            "common": 1
-        }.get(tier, 0)
-
     @commands.command()
+    @commands.guild_only()
     async def profile(self, ctx, member: discord.Member = None):
+        """Show gems, kills, deaths and duel deck."""
         member = member or ctx.author
-        db = self.bot.db
-        cursor = db.cursor(dictionary=True)
-
-    
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS user_data (
-            user_id BIGINT PRIMARY KEY,
-            gems INT DEFAULT 0,
-            kills INT DEFAULT 0,
-            deaths INT DEFAULT 0
-        )
-    """)
-
-    
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS user_deck (
-            user_id BIGINT PRIMARY KEY,
-            slot1 INT,
-            slot2 INT,
-            slot3 INT,
-            FOREIGN KEY (slot1) REFERENCES loot_items(id) ON DELETE SET NULL,
-            FOREIGN KEY (slot2) REFERENCES loot_items(id) ON DELETE SET NULL,
-            FOREIGN KEY (slot3) REFERENCES loot_items(id) ON DELETE SET NULL
-        )
-    """)
-
-    
+        cursor = self.bot.db.cursor(dictionary=True)
         cursor.execute("SELECT * FROM user_data WHERE user_id = %s", (member.id,))
-        data = cursor.fetchone()
+        data = cursor.fetchone() or {"gems": 0, "kills": 0, "deaths": 0}
 
-    
-        if not data:
-            cursor.execute("INSERT INTO user_data (user_id) VALUES (%s)", (member.id,))
-            db.commit()
-            data = {'gems': 0, 'kills': 0, 'deaths': 0}
-
-        
-        embed = discord.Embed(
-            title=f"{member.display_name}'s Profile",
-            color=discord.Color.blue()
-    )
+        embed = discord.Embed(title=f"{member.display_name}'s Profile", color=discord.Color.blue())
         embed.set_thumbnail(url=member.display_avatar.url)
         embed.add_field(name="💎 Gems", value=data["gems"], inline=True)
         embed.add_field(name="⚔️ Kills", value=data["kills"], inline=True)
         embed.add_field(name="☠️ Deaths", value=data["deaths"], inline=True)
 
-    
-        cursor.execute("""
-        SELECT li.name, li.tier, li.attack, li.defense
-        FROM user_deck ud
-        LEFT JOIN loot_items li ON li.id IN (ud.slot1, ud.slot2, ud.slot3)
-        WHERE ud.user_id = %s
-    """, (member.id,))
-        deck_items = cursor.fetchall()
-
-        if deck_items:
-            deck_display = ""
-            for item in deck_items:
-                if item["name"]:
-                    deck_display += f"🧱 **{item['name']}** ({item['tier']}) - 🗡 {item['attack']} / 🛡 {item['defense']}\n"
+        cursor.execute("SELECT slot1, slot2, slot3 FROM user_deck WHERE user_id = %s", (member.id,))
+        deck = cursor.fetchone()
+        lines = []
+        if deck:
+            for i in range(1, 4):
+                item_id = deck[f"slot{i}"]
+                item = None
+                if item_id:
+                    cursor.execute("SELECT name, tier, attack, defense FROM loot_items WHERE id = %s", (item_id,))
+                    item = cursor.fetchone()
+                if item:
+                    lines.append(f"🧱 **{item['name']}** ({item['tier']}) - 🗡 {item['attack']} / 🛡 {item['defense']}")
                 else:
-                    deck_display += "❌ *Item missing or deleted*\n"
-            embed.add_field(name="🃏 Duel Deck", value=deck_display, inline=False)
-        else:
-            embed.add_field(name="🃏 Duel Deck", value="No deck set. Use `!setdeck <item1> <item2> <item3>`", inline=False)
-
+                    lines.append("❌ *Empty slot*")
+        embed.add_field(name="🃏 Duel Deck", inline=False,
+                        value="\n".join(lines) if lines else f"No deck set. Use `{ctx.clean_prefix}setdeck <n1> <n2> <n3>`")
         await ctx.send(embed=embed)
-
 
 
 async def setup(bot):

@@ -3,24 +3,29 @@ from discord.ext import commands
 import random
 import datetime
 
+TIER_PRICES = {"common": 25, "uncommon": 50, "rare": 100, "mythic": 200, "legendary": 400}
+
 class BunShop(commands.Cog):
+    category = "BunWars"
+
     def __init__(self, bot):
         self.bot = bot
-
-    @commands.command(name="bunshop")
-    async def bunshop(self, ctx):
-        """Displays the daily bun shop."""
-        db = self.bot.db
-        cursor = db.cursor(dictionary=True)
-
-        today = datetime.datetime.utcnow().date().isoformat()
-
-        cursor.execute("""
+        cur = bot.db.cursor()
+        cur.execute("""
             CREATE TABLE IF NOT EXISTS bun_shop (
                 date DATE PRIMARY KEY,
                 item_ids TEXT
             )
         """)
+        bot.db.commit()
+
+    @commands.command(name="bunshop")
+    async def bunshop(self, ctx):
+        """Show today's BunWars item shop."""
+        db = self.bot.db
+        cursor = db.cursor(dictionary=True)
+
+        today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
 
         cursor.execute("SELECT item_ids FROM bun_shop WHERE date = %s", (today,))
         result = cursor.fetchone()
@@ -43,17 +48,9 @@ class BunShop(commands.Cog):
         cursor.execute(f"SELECT * FROM loot_items WHERE id IN ({format_ids})", item_ids)
         items = cursor.fetchall()
 
-        tier_prices = {
-            'common': 25,
-            'uncommon': 50,
-            'rare': 100,
-            'mythic': 200,
-            'legendary': 400
-        }
-
         embed = discord.Embed(title="🍬 Bun Shop (Daily)", color=discord.Color.purple())
         for item in items:
-            price = tier_prices.get(item['tier'], 100)
+            price = TIER_PRICES.get(item['tier'], 100)
             embed.add_field(
                 name=f"{item['name']} ({item['tier'].title()}) - {price} 💎",
                 value=f"🗡️ {item['attack']} | 🛡️ {item['defense']}\n{item['description']}",
@@ -65,16 +62,16 @@ class BunShop(commands.Cog):
 
     @commands.command(name="bunbuy")
     async def bunbuy(self, ctx, *, item_name):
-        """Buys an item from the bun shop."""
+        """Buy an item from today's shop with gems."""
         db = self.bot.db
         cursor = db.cursor(dictionary=True)
 
-        today = datetime.datetime.utcnow().date().isoformat()
+        today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
         cursor.execute("SELECT item_ids FROM bun_shop WHERE date = %s", (today,))
         shop = cursor.fetchone()
 
         if not shop:
-            await ctx.send("❌ Bun shop is currently unavailable.")
+            await ctx.send("❌ Today's shop hasn't been opened yet. Run `!bunshop` first.")
             return
 
         item_ids = list(map(int, shop['item_ids'].split(',')))
@@ -86,15 +83,7 @@ class BunShop(commands.Cog):
         if not item:
             await ctx.send("❌ That item is not available in today's bun shop.")
             return
-
-        tier_prices = {
-            'common': 25,
-            'uncommon': 50,
-            'rare': 100,
-            'mythic': 200,
-            'legendary': 400
-        }
-        price = tier_prices.get(item['tier'], 100)
+        price = TIER_PRICES.get(item['tier'], 100)
 
         
         cursor.execute("SELECT gems FROM user_data WHERE user_id = %s", (ctx.author.id,))
@@ -149,7 +138,7 @@ class BunShop(commands.Cog):
 
     @commands.command(name="bunsell")
     async def bunsell(self, ctx, *, item_name):
-        """Sell an item from your inventory for gems."""
+        """Sell an item for half its price in gems."""
         db = self.bot.db
         cursor = db.cursor(dictionary=True)
 
@@ -171,19 +160,13 @@ class BunShop(commands.Cog):
         if not inv or inv['count'] < 1:
             await ctx.send("❌ You don't own that item.")
             return
+        sell_price = TIER_PRICES.get(item['tier'], 100) // 2
 
         
-        tier_prices = {
-            'common': 25,
-            'uncommon': 50,
-            'rare': 100,
-            'mythic': 200,
-            'legendary': 400
-        }
-        sell_price = tier_prices.get(item['tier'], 100) // 2
-
-        
-        cursor.execute("UPDATE user_data SET gems = gems + %s WHERE user_id = %s", (sell_price, ctx.author.id))
+        cursor.execute("""
+            INSERT INTO user_data (user_id, gems) VALUES (%s, %s)
+            ON DUPLICATE KEY UPDATE gems = gems + %s
+        """, (ctx.author.id, sell_price, sell_price))
 
         
         if inv['count'] > 1:

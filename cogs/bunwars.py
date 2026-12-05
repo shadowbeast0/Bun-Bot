@@ -2,6 +2,8 @@ import discord
 from discord.ext import commands
 
 class GameCmds(commands.Cog):
+    category = "BunWars"
+
     def __init__(self, bot):
         self.bot = bot
         self.pages = self.create_pages()
@@ -34,6 +36,9 @@ class GameCmds(commands.Cog):
                 "content": """
 🗡️ `!setdeck <item1> <item2> <item3>`
 → Set your duel deck using item numbers from your inventory.
+
+🛒 `!bunshop` / `!bunbuy <item>` / `!bunsell <item>`
+→ Daily item shop. Buy with 💎 gems, sell items for half price.
 
 ⚔️ `!duel @user`
 → Challenge another user to a duel. Winner gets to steal a weapon!
@@ -69,7 +74,7 @@ class GameCmds(commands.Cog):
 
     @commands.command(name="bunwars")
     async def bunwars(self, ctx, page: int = 1):
-        """Paginated help command for BunWars game commands."""
+        """Guide to the BunWars lootbox and duel game."""
         total = len(self.pages)
         index = page - 1
 

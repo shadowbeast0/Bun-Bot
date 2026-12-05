@@ -1,16 +1,17 @@
-import discord
-from discord.ext import commands
 import json
 
+import discord
+from discord.ext import commands
+
+
 class CommandFilter(commands.Cog):
+    category = "Server Setup"
+
     def __init__(self, bot):
         self.bot = bot
-        self.cursor = bot.cursor
         self.db = bot.db
-        self._initialize_db()
-
-    def _initialize_db(self):
-        self.cursor.execute("""
+        cur = self.db.cursor()
+        cur.execute("""
             CREATE TABLE IF NOT EXISTS command_restrictions (
                 guild_id BIGINT PRIMARY KEY,
                 allowed_channels TEXT,
@@ -19,90 +20,63 @@ class CommandFilter(commands.Cog):
         """)
         self.db.commit()
 
+    def _config(self, guild_id):
+        cur = self.db.cursor(dictionary=True)
+        cur.execute("SELECT * FROM command_restrictions WHERE guild_id = %s", (guild_id,))
+        row = cur.fetchone()
+        if not row:
+            return [], []
+        return json.loads(row["allowed_channels"] or "[]"), json.loads(row["bypass_roles"] or "[]")
+
+    def _save(self, guild_id, allowed, bypass):
+        cur = self.db.cursor()
+        cur.execute("DELETE FROM command_restrictions WHERE guild_id = %s", (guild_id,))
+        cur.execute("INSERT INTO command_restrictions (guild_id, allowed_channels, bypass_roles) VALUES (%s, %s, %s)",
+                    (guild_id, json.dumps(allowed), json.dumps(bypass)))
+        self.db.commit()
+
+    async def bot_check(self, ctx):
+        if ctx.guild is None or ctx.author.bot:
+            return True
+        if ctx.author.guild_permissions.administrator:
+            return True
+        allowed, bypass = self._config(ctx.guild.id)
+        if not allowed or ctx.channel.id in allowed:
+            return True
+        if any(role.id in bypass for role in ctx.author.roles):
+            return True
+        where = ", ".join(f"<#{ch}>" for ch in allowed)
+        if ctx.interaction:
+            await ctx.send(f"🚫 Commands are only allowed in: {where}", ephemeral=True)
+            return False
+        try:
+            await ctx.message.delete()
+        except discord.HTTPException:
+            pass
+        try:
+            await ctx.author.send(f"🚫 You can't use commands in **#{ctx.channel.name}**.\n✅ Use them in: {where}")
+        except discord.HTTPException:
+            pass
+        return False
+
     @commands.command()
     @commands.has_permissions(administrator=True)
     async def allowcmds(self, ctx, *channels: discord.TextChannel):
-        ids = [ch.id for ch in channels]
-        self.cursor.execute("SELECT * FROM command_restrictions WHERE guild_id = %s", (ctx.guild.id,))
-        if self.cursor.fetchone():
-            self.cursor.execute("UPDATE command_restrictions SET allowed_channels = %s WHERE guild_id = %s",
-                                (json.dumps(ids), ctx.guild.id))
+        """Only allow commands in these channels (no channels = allow everywhere)."""
+        _, bypass = self._config(ctx.guild.id)
+        self._save(ctx.guild.id, [ch.id for ch in channels], bypass)
+        if channels:
+            await ctx.send(f"✅ Commands allowed only in: {', '.join(ch.mention for ch in channels)}")
         else:
-            self.cursor.execute("INSERT INTO command_restrictions (guild_id, allowed_channels, bypass_roles) VALUES (%s, %s, %s)",
-                                (ctx.guild.id, json.dumps(ids), json.dumps([])))
-        self.db.commit()
-        await ctx.send(f"✅ Commands allowed only in: {', '.join(ch.mention for ch in channels)}")
+            await ctx.send("✅ Commands are allowed in every channel again.")
 
     @commands.command()
     @commands.has_permissions(administrator=True)
     async def bypasscmds(self, ctx, *roles: discord.Role):
-        ids = [r.id for r in roles]
-        self.cursor.execute("SELECT * FROM command_restrictions WHERE guild_id = %s", (ctx.guild.id,))
-        if self.cursor.fetchone():
-            self.cursor.execute("UPDATE command_restrictions SET bypass_roles = %s WHERE guild_id = %s",
-                                (json.dumps(ids), ctx.guild.id))
-        else:
-            self.cursor.execute("INSERT INTO command_restrictions (guild_id, allowed_channels, bypass_roles) VALUES (%s, %s, %s)",
-                                (ctx.guild.id, json.dumps([]), json.dumps(ids)))
-        self.db.commit()
-        await ctx.send(f"✅ Bypass roles set to: {', '.join(r.mention for r in roles)}")
-
-    @commands.Cog.listener()
-    async def on_message(self, message):
-        if message.author.bot or not message.guild:
-            return
-
-        if not message.content.startswith("!"):
-            return  
-
-        
-        if message.author.guild_permissions.administrator:
-            return
-
-        self.cursor.execute("SELECT * FROM command_restrictions WHERE guild_id = %s", (message.guild.id,))
-        config = self.cursor.fetchone()
-        if not config:
-            return  
-
-        allowed_channels = json.loads(config.get("allowed_channels") or "[]")
-        bypass_roles = json.loads(config.get("bypass_roles") or "[]")
-
-        
-        if any(role.id in bypass_roles for role in message.author.roles):
-            return
-
-        
-        if message.channel.id not in allowed_channels:
-            try:
-                await message.delete()
-            except discord.Forbidden:
-                pass
-
-            
-            async def delete_response():
-                def check(msg):
-                    return msg.author == self.bot.user and msg.channel == message.channel
-                try:
-                    response = await self.bot.wait_for('message', check=check, timeout=2)
-                    await response.delete()
-                except:
-                    pass
-
-            await delete_response()
-
-            
-            try:
-                await message.author.send(
-                    f"🚫 You can't use commands in **#{message.channel.name}**.\n"
-                    f"✅ Use them in: {', '.join(f'<#{ch}>' for ch in allowed_channels)}"
-                )
-            except:
-                pass
-
-            return  
-
-        
-
+        """Let these roles use commands anywhere."""
+        allowed, _ = self._config(ctx.guild.id)
+        self._save(ctx.guild.id, allowed, [r.id for r in roles])
+        await ctx.send(f"✅ Bypass roles set to: {', '.join(r.mention for r in roles) or 'none'}")
 
 
 async def setup(bot):

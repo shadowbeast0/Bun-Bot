@@ -1,16 +1,19 @@
 import discord
 from discord.ext import commands
-import mysql.connector
-from datetime import datetime
+import asyncio
 
 class Duel(commands.Cog):
+    category = "BunWars"
+
     def __init__(self, bot):
         self.bot = bot
         if not hasattr(self.bot, "duel_requests"):
             self.bot.duel_requests = {}
 
     @commands.command()
+    @commands.guild_only()
     async def duel(self, ctx, opponent: discord.Member):
+        """Challenge someone to a duel with your deck."""
         if opponent == ctx.author:
             return await ctx.send("You can't duel yourself.")
         if opponent.bot:
@@ -20,7 +23,9 @@ class Duel(commands.Cog):
         await ctx.send(f"{opponent.mention}, {ctx.author.display_name} has challenged you to a duel! Type `!accept` to proceed.")
 
     @commands.command()
+    @commands.guild_only()
     async def accept(self, ctx):
+        """Accept a pending duel challenge."""
         challenger_id = self.bot.duel_requests.get(ctx.author.id)
         if not challenger_id:
             return await ctx.send("You have no pending duel requests.")
@@ -29,8 +34,8 @@ class Duel(commands.Cog):
         if not challenger:
             return await ctx.send("The challenger is no longer in the server.")
 
-        await self.start_duel(ctx, challenger, ctx.author)
         del self.bot.duel_requests[ctx.author.id]
+        await self.start_duel(ctx, challenger, ctx.author)
 
     async def start_duel(self, ctx, player_a, player_b):
         db = self.bot.db
@@ -47,8 +52,11 @@ class Duel(commands.Cog):
         deck_a = get_deck(player_a.id)
         deck_b = get_deck(player_b.id)
 
-        if not deck_a or not deck_b:
-            return await ctx.send("Both players must have a full deck to duel.")
+        def full(deck):
+            return deck and all(deck[f"slot{i}"] for i in range(1, 4))
+
+        if not full(deck_a) or not full(deck_b):
+            return await ctx.send("Both players need a full deck of 3 items. Use `!setdeck` first.")
 
         results = []
         a_wins, b_wins = 0, 0
@@ -88,6 +96,7 @@ class Duel(commands.Cog):
             duel_winner = player_b
             duel_loser = player_a
         else:
+            embed.add_field(name="Result", value="🤝 It's a draw!", inline=False)
             return await ctx.send(embed=embed)
 
         
@@ -109,6 +118,11 @@ class Duel(commands.Cog):
             item = get_item(loser_deck[f"slot{i}"])
             if item:
                 weapon_options.append((item['id'], item['name']))
+
+        if not weapon_options:
+            db.commit()
+            embed.add_field(name="🏆 Winner", value=duel_winner.mention, inline=False)
+            return await ctx.send(embed=embed)
 
         desc = "\n".join([f"{idx+1}. {name}" for idx, (_, name) in enumerate(weapon_options)])
         embed.add_field(
@@ -135,6 +149,9 @@ class Duel(commands.Cog):
             cursor.execute("SELECT count FROM user_inventory WHERE user_id = %s AND item_id = %s", (duel_loser.id, item_id))
             record = cursor.fetchone()
 
+            if not record:
+                db.commit()
+                return await ctx.send(f"{duel_loser.mention} no longer owns **{item_name}**, so nothing was stolen.")
             if record:
                 if record['count'] > 1:
                     cursor.execute("UPDATE user_inventory SET count = count - 1 WHERE user_id = %s AND item_id = %s", (duel_loser.id, item_id))
@@ -163,7 +180,7 @@ class Duel(commands.Cog):
                 color=discord.Color.green()
             )
             await ctx.send(embed=embed2)
-        except Exception:
+        except asyncio.TimeoutError:
             await ctx.send(f"{duel_winner.mention}, you took too long to respond. No weapon stolen.")
 
         db.commit()

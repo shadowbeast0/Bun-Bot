@@ -1,4 +1,7 @@
-discord.py==2.3.2
-python-dotenv==1.0.1
-mysql-connector-python
-Pillow
+discord.py[voice]==2.7.1
+python-dotenv>=1.0.1
+mysql-connector-python>=9.0
+Pillow>=10.0
+aiohttp>=3.9
+yt-dlp>=2026.11.23
+imageio-ffmpeg>=0.5

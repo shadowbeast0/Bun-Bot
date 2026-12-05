@@ -3,13 +3,15 @@ from discord.ext import commands
 import random
 
 class RollCog(commands.Cog):
+    category = "Fun"
+
     def __init__(self, bot):
         self.bot = bot
         self.active_match = {}  
 
     @commands.command()
     async def roll(self, ctx, max_number: int):
-        """Roll a random number between 1 and max_number"""
+        """Roll a number from 1 to max."""
         if max_number <= 1:
             return await ctx.send("❌ The maximum number must be greater than 1.")
         result = random.randint(1, max_number)
@@ -33,7 +35,7 @@ class RollCog(commands.Cog):
     @commands.command()
     @commands.has_permissions(administrator=True)
     async def rollmatch(self, ctx, max_number: int):
-        """Admin command: start a roll match game"""
+        """Start a game where the first to roll a secret number wins."""
         if max_number <= 1:
             return await ctx.send("❌ The maximum number must be greater than 1.")
         target = random.randint(1, max_number)

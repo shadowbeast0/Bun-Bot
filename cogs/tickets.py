@@ -1,364 +1,328 @@
+import asyncio
+import io
+import json
+from datetime import datetime, timezone
+
 import discord
 from discord.ext import commands
-from discord.ui import View, Button, Modal, TextInput
-from datetime import datetime
-import asyncio
-import os
-import mysql.connector
-import json
 
 
-from dotenv import load_dotenv
-load_dotenv()
-
-MYSQL_USER = os.getenv("MYSQL_USER")
-MYSQL_PASSWORD = os.getenv("MYSQL_PASSWORD")
-MYSQL_DB = os.getenv("MYSQL_DB")
-MYSQL_HOST = os.getenv("MYSQL_HOST")
+def _roles(raw):
+    try:
+        return json.loads(raw) if raw else []
+    except ValueError:
+        return []
 
 
-sql_db = mysql.connector.connect(
-    user=MYSQL_USER,
-    password=MYSQL_PASSWORD,
-    host=MYSQL_HOST,
-    database=MYSQL_DB
-)
-sql_cursor = sql_db.cursor(dictionary=True)
-
-
-def initialize_ticket_db():
-    sql_cursor.execute("""
-        CREATE TABLE IF NOT EXISTS ticket_config (
-            panel_id VARCHAR(100),
-            guild_id BIGINT,
-            category_id BIGINT,
-            category_name TEXT,
-            whitelist_roles TEXT,
-            PRIMARY KEY (panel_id, guild_id)
-        )
-    """)
-
-    sql_cursor.execute("""
-        CREATE TABLE IF NOT EXISTS tickets (
-            id INT AUTO_INCREMENT PRIMARY KEY,
-            user_id BIGINT,
-            channel_id BIGINT,
-            guild_id BIGINT,
-            category_id BIGINT,
-            claimed BOOLEAN,
-            created_at DATETIME
-        )
-    """)
-    sql_db.commit()
-
-class TicketModal(Modal):
-    def __init__(self, panel_id, bot):
+class TicketModal(discord.ui.Modal):
+    def __init__(self, cog, panel_id):
         super().__init__(title="Submit Ticket")
+        self.cog = cog
         self.panel_id = panel_id
+        self.ign = discord.ui.TextInput(label="In-game Name", max_length=100)
+        self.date = discord.ui.TextInput(label="Date", placeholder="YYYY-MM-DD", max_length=20)
+        self.mode = discord.ui.TextInput(label="Gamemode", max_length=100)
+        self.reason = discord.ui.TextInput(label="Reason", style=discord.TextStyle.paragraph, max_length=1500)
+        for item in (self.ign, self.date, self.mode, self.reason):
+            self.add_item(item)
+
+    async def on_submit(self, interaction):
+        await self.cog.open_ticket(interaction, self.panel_id, {
+            "IGN": self.ign.value, "Date": self.date.value, "Gamemode": self.mode.value, "Reason": self.reason.value,
+        })
+
+
+def ticket_controls(closed=False):
+    view = discord.ui.View(timeout=None)
+    if not closed:
+        view.add_item(discord.ui.Button(label="📝 Claim", style=discord.ButtonStyle.primary, custom_id="ticket_claim"))
+        view.add_item(discord.ui.Button(label="🔒 Close", style=discord.ButtonStyle.secondary, custom_id="ticket_close"))
+    view.add_item(discord.ui.Button(label="📄 Transcript", style=discord.ButtonStyle.success,
+                                    custom_id="ticket_transcript"))
+    view.add_item(discord.ui.Button(label="🗑️ Delete", style=discord.ButtonStyle.danger, custom_id="ticket_delete"))
+    return view
+
+
+def panel_view(panel_ids):
+    view = discord.ui.View(timeout=None)
+    for panel_id in panel_ids[:25]:
+        view.add_item(discord.ui.Button(label=f"🎫 {panel_id.title()} Ticket"[:80], style=discord.ButtonStyle.blurple,
+                                        custom_id=f"open_{panel_id}"))
+    return view
+
+
+class Tickets(commands.Cog):
+    category = "Tickets"
+
+    def __init__(self, bot):
         self.bot = bot
-        self.add_item(TextInput(label="In-game Name", custom_id="ign", required=True))
-        self.add_item(TextInput(label="Date", custom_id="date", placeholder="YYYY-MM-DD", required=True))
-        self.add_item(TextInput(label="Gamemode", custom_id="mode", required=True))
-        self.add_item(TextInput(label="Reason", custom_id="reason", style=discord.TextStyle.paragraph, required=True))
+        self.db = bot.db
+        cur = self.db.cursor()
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS ticket_config (
+                panel_id VARCHAR(100),
+                guild_id BIGINT,
+                category_id BIGINT,
+                category_name TEXT,
+                whitelist_roles TEXT,
+                PRIMARY KEY (panel_id, guild_id)
+            )
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS tickets (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                user_id BIGINT,
+                channel_id BIGINT,
+                guild_id BIGINT,
+                category_id BIGINT,
+                claimed BOOLEAN,
+                created_at DATETIME
+            )
+        """)
+        self.db.commit()
 
-    async def on_submit(self, interaction: discord.Interaction):
-        sql_cursor.execute("SELECT * FROM ticket_config WHERE panel_id = %s AND guild_id = %s", (self.panel_id, interaction.guild.id))
-        config = sql_cursor.fetchone()
+    def _config(self, guild_id, panel_id=None, category_id=None):
+        cur = self.db.cursor(dictionary=True)
+        if panel_id is not None:
+            cur.execute("SELECT * FROM ticket_config WHERE panel_id = %s AND guild_id = %s", (panel_id, guild_id))
+        else:
+            cur.execute("SELECT * FROM ticket_config WHERE guild_id = %s AND category_id = %s", (guild_id, category_id))
+        return cur.fetchone()
 
-        category = interaction.guild.get_channel(config["category_id"]) if config else None
-        if not category:
-            category = await interaction.guild.create_category(config["category_name"] if config else self.panel_id)
-            sql_cursor.execute("REPLACE INTO ticket_config (panel_id, guild_id, category_id, category_name) VALUES (%s, %s, %s, %s)",
-                               (self.panel_id, interaction.guild.id, category.id, category.name))
-            sql_db.commit()
+    def _ticket(self, channel_id):
+        cur = self.db.cursor(dictionary=True)
+        cur.execute("SELECT * FROM tickets WHERE channel_id = %s", (channel_id,))
+        return cur.fetchone()
 
-        sql_cursor.execute("SELECT * FROM tickets WHERE user_id = %s AND guild_id = %s AND category_id = %s",
-                           (interaction.user.id, interaction.guild.id, category.id))
-        existing = sql_cursor.fetchone()
+    def _is_staff(self, member, config):
+        if member.guild_permissions.manage_channels or member.guild_permissions.administrator:
+            return True
+        allowed = _roles(config["whitelist_roles"]) if config else []
+        return any(role.id in allowed for role in member.roles)
 
-        if existing:
-            existing_channel = interaction.guild.get_channel(existing["channel_id"])
-            if existing_channel:
-                await interaction.response.send_message(
-                    f"❌ You already have an open ticket here: {existing_channel.mention}", ephemeral=True
-                )
-                return
-            else:
-                sql_cursor.execute("DELETE FROM tickets WHERE id = %s", (existing["id"],))
-
+    async def open_ticket(self, interaction, panel_id, answers):
+        guild = interaction.guild
+        config = self._config(guild.id, panel_id=panel_id)
+        if config is None:
+            return await interaction.response.send_message("❌ This ticket panel isn't configured anymore.",
+                                                           ephemeral=True)
+        category = guild.get_channel(config["category_id"])
+        if not isinstance(category, discord.CategoryChannel):
+            category = await guild.create_category(config["category_name"] or panel_id)
+            cur = self.db.cursor()
+            cur.execute("UPDATE ticket_config SET category_id = %s WHERE panel_id = %s AND guild_id = %s",
+                        (category.id, panel_id, guild.id))
+            self.db.commit()
+        cur = self.db.cursor(dictionary=True)
+        cur.execute("SELECT * FROM tickets WHERE user_id = %s AND guild_id = %s AND category_id = %s",
+                    (interaction.user.id, guild.id, category.id))
+        for existing in cur.fetchall():
+            channel = guild.get_channel(existing["channel_id"])
+            if channel:
+                return await interaction.response.send_message(
+                    f"❌ You already have an open ticket here: {channel.mention}", ephemeral=True)
+            cur.execute("DELETE FROM tickets WHERE id = %s", (existing["id"],))
         overwrites = {
-            interaction.guild.default_role: discord.PermissionOverwrite(view_channel=False),
-            interaction.user: discord.PermissionOverwrite(view_channel=True, send_messages=True, attach_files=True),
+            guild.default_role: discord.PermissionOverwrite(view_channel=False),
+            interaction.user: discord.PermissionOverwrite(view_channel=True, send_messages=True, attach_files=True,
+                                                          read_message_history=True),
+            guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, manage_channels=True,
+                                                  read_message_history=True),
         }
-
-        if config and config.get("whitelist_roles"):
-            for role_id in json.loads(config["whitelist_roles"]):
-                role = interaction.guild.get_role(role_id)
-                if role:
-                    overwrites[role] = discord.PermissionOverwrite(view_channel=True, send_messages=True, manage_channels=True)
-
-        ticket_channel = await interaction.guild.create_text_channel(
-            name=f"ticket-{interaction.user.name}",
-            category=category,
-            overwrites=overwrites
-        )
-
-        sql_cursor.execute("""
-            INSERT INTO tickets (user_id, channel_id, guild_id, category_id, claimed, created_at)
-            VALUES (%s, %s, %s, %s, %s, %s)
-        """, (interaction.user.id, ticket_channel.id, interaction.guild.id, category.id, False, datetime.utcnow()))
-        sql_db.commit()
-
-        embed = discord.Embed(
-            title="🎫 New Ticket",
-            description=f"**IGN**: {self.children[0].value}\n"
-                        f"**Date**: {self.children[1].value}\n"
-                        f"**Gamemode**: {self.children[2].value}\n"
-                        f"**Reason**: {self.children[3].value}",
-            color=discord.Color.green(),
-            timestamp=datetime.utcnow()
-        )
+        for role_id in _roles(config["whitelist_roles"]):
+            role = guild.get_role(role_id)
+            if role:
+                overwrites[role] = discord.PermissionOverwrite(view_channel=True, send_messages=True,
+                                                               read_message_history=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        channel = await guild.create_text_channel(name=f"ticket-{interaction.user.name}"[:100], category=category,
+                                                  overwrites=overwrites)
+        cur.execute("INSERT INTO tickets (user_id, channel_id, guild_id, category_id, claimed, created_at) "
+                    "VALUES (%s, %s, %s, %s, %s, %s)",
+                    (interaction.user.id, channel.id, guild.id, category.id, False, datetime.now(timezone.utc)))
+        self.db.commit()
+        embed = discord.Embed(title="🎫 New Ticket", color=discord.Color.green(), timestamp=discord.utils.utcnow(),
+                              description="\n".join(f"**{k}**: {v}" for k, v in answers.items()))
         embed.set_footer(text=f"Opened by {interaction.user}", icon_url=interaction.user.display_avatar.url)
+        await channel.send(content=interaction.user.mention, embed=embed, view=ticket_controls())
+        await channel.send("**📢 Please wait while staff reviews your ticket.**\n"
+                           "🚫 Do not ping staff. Doing so may result in your ticket being deleted.",
+                           allowed_mentions=discord.AllowedMentions.none())
+        await interaction.followup.send(f"✅ Ticket created: {channel.mention}", ephemeral=True)
 
-        await ticket_channel.send(content=f"{interaction.user.mention}", embed=embed, view=TicketControls())
-        await ticket_channel.send("""
-**📢 Please wait while staff reviews your ticket.**
-🚫 Do not ping staff. Doing so may result in your ticket being deleted.
-""", allowed_mentions=discord.AllowedMentions.none())
+    async def transcript(self, channel):
+        lines = []
+        counts = {}
+        async for m in channel.history(limit=None, oldest_first=True):
+            counts[m.author] = counts.get(m.author, 0) + 1
+            extra = " ".join(a.url for a in m.attachments)
+            lines.append(f"[{m.created_at:%Y-%m-%d %H:%M}] {m.author}: {m.content} {extra}".rstrip())
+        return "\n".join(lines), counts
 
-        await interaction.response.send_message(f"✅ Ticket created: {ticket_channel.mention}", ephemeral=True)
-
-class TicketControls(View):
-    def __init__(self):
-        super().__init__(timeout=None)
-        self.add_item(Button(label="📝 Claim", style=discord.ButtonStyle.primary, custom_id="ticket_claim"))
-        self.add_item(Button(label="🔒 Close", style=discord.ButtonStyle.secondary, custom_id="ticket_close"))
-        self.add_item(Button(label="🗑️ Delete", style=discord.ButtonStyle.danger, custom_id="ticket_delete"))
-        self.add_item(Button(label="📄 Transcript", style=discord.ButtonStyle.success, custom_id="ticket_transcript"))
-
-    async def interaction_check(self, interaction: discord.Interaction):
-      sql_cursor.execute("SELECT * FROM tickets WHERE channel_id = %s", (interaction.channel.id,))
-      doc = sql_cursor.fetchone()
-      if not doc:
-        return False
-      sql_cursor.execute("SELECT * FROM ticket_config WHERE guild_id = %s AND category_id = %s",
-                       (interaction.guild.id, doc["category_id"]))
-      config = sql_cursor.fetchone()
-      if not config:
-        return False
-      return any(role.id in json.loads(config.get("whitelist_roles", "[]")) for role in interaction.user.roles)
-
-
-class TicketPanelView(View):
-    def __init__(self, panel_configs: list[dict]):
-        super().__init__(timeout=None)
-        for config in panel_configs:
-            panel_id = config["panel_id"]
-            self.add_item(Button(
-                label=f"🎫 {panel_id.title()} Ticket",
-                style=discord.ButtonStyle.blurple,
-                custom_id=f"open_{panel_id}"
-            ))
-
-class ClosedTicketControls(View):
-    def __init__(self):
-        super().__init__(timeout=None)
-        self.add_item(Button(label="📄 Transcript", style=discord.ButtonStyle.primary, custom_id="ticket_transcript"))
-        self.add_item(Button(label="🗑️ Delete", style=discord.ButtonStyle.danger, custom_id="ticket_delete"))
-
-async def ticket_buttons(bot: commands.Bot):
-    @bot.event
-    async def on_interaction(interaction: discord.Interaction):
-        if not interaction.type == discord.InteractionType.component:
+    @commands.Cog.listener()
+    async def on_interaction(self, interaction):
+        if interaction.type != discord.InteractionType.component or interaction.guild is None:
             return
-
-        custom_id = interaction.data["custom_id"]
-
-        sql_cursor.execute("SELECT * FROM tickets WHERE channel_id = %s", (interaction.channel.id,))
-        doc = sql_cursor.fetchone()
-
-        if doc:
-          sql_cursor.execute("SELECT * FROM ticket_config WHERE guild_id = %s AND category_id = %s",
-                       (interaction.guild.id, doc["category_id"]))
-          config = sql_cursor.fetchone()
-
-          whitelist = json.loads(config.get("whitelist_roles", "[]")) if config else []
-
-          is_creator = interaction.user.id == doc["user_id"]
-          is_whitelisted = any(role.id in whitelist for role in interaction.user.roles)
-
-         
+        custom_id = (interaction.data or {}).get("custom_id", "")
         if custom_id.startswith("open_"):
-            panel_id = custom_id.split("_", 1)[1]
-            return await interaction.response.send_modal(TicketModal(panel_id, bot))
+            return await interaction.response.send_modal(TicketModal(self, custom_id[5:]))
+        if not custom_id.startswith("ticket_"):
+            return
+        ticket = self._ticket(interaction.channel.id)
+        if ticket is None:
+            return await interaction.response.send_message("❌ This isn't an active ticket.", ephemeral=True)
+        config = self._config(interaction.guild.id, category_id=ticket["category_id"])
+        if not self._is_staff(interaction.user, config):
+            return await interaction.response.send_message("🚫 Only ticket staff can do that.", ephemeral=True)
 
-        elif custom_id == "ticket_claim":
-          if not is_whitelisted:
-            return await interaction.response.send_message("🚫 You don’t have permission to claim this ticket.", ephemeral=True)
-
-          if doc and not doc["claimed"]:
-            sql_cursor.execute("UPDATE tickets SET claimed = TRUE WHERE channel_id = %s", (interaction.channel.id,))
-            sql_db.commit()
-            await interaction.channel.send(f"🔒 Claimed by {interaction.user.mention}")
-            await interaction.response.send_message("Ticket claimed.", ephemeral=True)
-          else:
-            await interaction.response.send_message("Already claimed.", ephemeral=True)
-
+        if custom_id == "ticket_claim":
+            if ticket["claimed"]:
+                return await interaction.response.send_message("Already claimed.", ephemeral=True)
+            cur = self.db.cursor()
+            cur.execute("UPDATE tickets SET claimed = %s WHERE id = %s", (True, ticket["id"]))
+            self.db.commit()
+            await interaction.response.send_message(f"🔒 Claimed by {interaction.user.mention}")
 
         elif custom_id == "ticket_close":
-          if not is_whitelisted:
-            return await interaction.response.send_message("🚫 You don’t have permission to close this ticket.", ephemeral=True)
-    
-          member = interaction.guild.get_member(doc["user_id"])
-          await interaction.channel.set_permissions(member, send_messages=False, view_channel=True, attach_files=False)
-
-          embed = discord.Embed(
-            title="🔒 Ticket Closed",
-            description="This ticket is now closed.\n\n"
-                    "**Options:**\n"
-                    "📄 Transcript\n"
-                    "🗑️ Delete",
-            color=discord.Color.orange(),
-            timestamp=datetime.utcnow()
-            )
-          embed.set_footer(text=f"Closed by {interaction.user}", icon_url=interaction.user.display_avatar.url)
-
-          await interaction.response.send_message(embed=embed, view=ClosedTicketControls())
-
-
+            member = interaction.guild.get_member(ticket["user_id"])
+            if member:
+                await interaction.channel.set_permissions(member, view_channel=True, send_messages=False,
+                                                          attach_files=False)
+            embed = discord.Embed(title="🔒 Ticket Closed", color=discord.Color.orange(),
+                                  description="This ticket is now closed.", timestamp=discord.utils.utcnow())
+            embed.set_footer(text=f"Closed by {interaction.user}", icon_url=interaction.user.display_avatar.url)
+            await interaction.response.send_message(embed=embed, view=ticket_controls(closed=True))
 
         elif custom_id == "ticket_delete":
-          if not is_whitelisted:
-            return await interaction.response.send_message("🚫 You don’t have permission to delete this ticket.", ephemeral=True)
+            await interaction.response.send_message("🗑️ Deleting this ticket in 5 seconds.")
+            cur = self.db.cursor()
+            cur.execute("DELETE FROM tickets WHERE id = %s", (ticket["id"],))
+            self.db.commit()
+            await asyncio.sleep(5)
+            try:
+                await interaction.channel.delete(reason=f"Ticket deleted by {interaction.user}")
+            except discord.HTTPException:
+                pass
 
-          await interaction.response.send_message("🗑️ Ticket will be deleted in 5 seconds.", ephemeral=True)
-          await asyncio.sleep(5)
-          await interaction.channel.delete()
-
-
-
-      
         elif custom_id == "ticket_transcript":
-            if not is_whitelisted:
-                return await interaction.response.send_message("🚫 You don’t have permission to generate a transcript.", ephemeral=True)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            text, counts = await self.transcript(interaction.channel)
+            guild = interaction.guild
+            target = discord.utils.get(guild.text_channels, name="transcripts")
+            if target is None:
+                overwrites = {guild.default_role: discord.PermissionOverwrite(view_channel=False),
+                              guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True)}
+                for role_id in _roles(config["whitelist_roles"] if config else None):
+                    role = guild.get_role(role_id)
+                    if role:
+                        overwrites[role] = discord.PermissionOverwrite(view_channel=True)
+                target = await guild.create_text_channel("transcripts", overwrites=overwrites)
+            creator = guild.get_member(ticket["user_id"])
+            summary = "\n".join(f"• **{u.display_name}**: {n}" for u, n in counts.items()) or "No messages."
+            embed = discord.Embed(title="📄 Ticket Transcript", color=discord.Color.teal(),
+                                  timestamp=discord.utils.utcnow(),
+                                  description=(f"**Creator:** {creator.mention if creator else ticket['user_id']}\n"
+                                               f"**Ticket:** `{interaction.channel.name}`\n"
+                                               f"**Panel:** `{config['panel_id'] if config else 'unknown'}`\n\n"
+                                               f"**Messages:**\n{summary[:3500]}"))
+            embed.set_footer(text=f"Closed by {interaction.user}", icon_url=interaction.user.display_avatar.url)
+            file = discord.File(io.BytesIO(text.encode("utf-8")), filename=f"transcript-{interaction.channel.name}.txt")
+            await target.send(embed=embed, file=file)
+            await interaction.followup.send(f"📄 Transcript sent to {target.mention}.", ephemeral=True)
 
-            messages = [msg async for msg in interaction.channel.history(limit=200)]
-            messages.reverse()
-            content = "\n".join([f"[{m.created_at.strftime('%Y-%m-%d %H:%M')}] {m.author}: {m.content}" for m in messages])
-            filename = f"transcript-{interaction.channel.id}.txt"
-            with open(filename, "w", encoding="utf-8") as f:
-                f.write(content)
+    @commands.command()
+    @commands.has_permissions(manage_channels=True)
+    async def setticketpanel(self, ctx, panel_id: str, *, category: discord.CategoryChannel):
+        """Create or update a ticket panel that opens tickets in a category."""
+        panel_id = panel_id.lower()[:50]
+        existing = self._config(ctx.guild.id, panel_id=panel_id)
+        cur = self.db.cursor()
+        if existing:
+            cur.execute("UPDATE ticket_config SET category_id = %s, category_name = %s WHERE panel_id = %s AND guild_id = %s",
+                        (category.id, category.name, panel_id, ctx.guild.id))
+        else:
+            cur.execute("INSERT INTO ticket_config (panel_id, guild_id, category_id, category_name, whitelist_roles) "
+                        "VALUES (%s, %s, %s, %s, %s)", (panel_id, ctx.guild.id, category.id, category.name, "[]"))
+        self.db.commit()
+        await ctx.send(f"✅ Panel `{panel_id}` linked to category **{category.name}**.")
 
-            transcript_channel = discord.utils.get(interaction.guild.text_channels, name="transcripts")
-            if not transcript_channel:
-                transcript_channel = await interaction.guild.create_text_channel("transcripts")
+    @commands.command()
+    @commands.has_permissions(manage_channels=True)
+    async def removeticketpanel(self, ctx, panel_id: str):
+        """Delete a ticket panel's configuration."""
+        cur = self.db.cursor()
+        cur.execute("DELETE FROM ticket_config WHERE panel_id = %s AND guild_id = %s", (panel_id.lower(), ctx.guild.id))
+        self.db.commit()
+        await ctx.send(f"🗑️ Panel `{panel_id}` removed. Re-send panels with `createticketpanels`.")
 
-            
-            user_message_counts = {}
-            for m in messages:
-                user_message_counts[m.author] = user_message_counts.get(m.author, 0) + 1
+    @commands.command()
+    @commands.has_permissions(manage_channels=True)
+    async def whitelistpanelrole(self, ctx, panel_id: str, *, role: discord.Role):
+        """Let a role see and manage tickets from a panel."""
+        config = self._config(ctx.guild.id, panel_id=panel_id.lower())
+        if not config:
+            return await ctx.send("❌ No panel with that ID. Create it with `setticketpanel`.")
+        roles = _roles(config["whitelist_roles"])
+        if role.id not in roles:
+            roles.append(role.id)
+        cur = self.db.cursor()
+        cur.execute("UPDATE ticket_config SET whitelist_roles = %s WHERE panel_id = %s AND guild_id = %s",
+                    (json.dumps(roles), panel_id.lower(), ctx.guild.id))
+        self.db.commit()
+        await ctx.send(f"✅ {role.name} can now manage `{panel_id}` tickets.")
 
-            counts_str = "\n".join([f"• **{user.display_name}**: {count} message(s)" for user, count in user_message_counts.items()])
+    @commands.command()
+    @commands.has_permissions(manage_channels=True)
+    async def resetwhitelist(self, ctx, panel_id: str):
+        """Clear the staff roles for a panel."""
+        cur = self.db.cursor()
+        cur.execute("UPDATE ticket_config SET whitelist_roles = %s WHERE panel_id = %s AND guild_id = %s",
+                    ("[]", panel_id.lower(), ctx.guild.id))
+        self.db.commit()
+        await ctx.send(f"🔁 Whitelist for panel `{panel_id}` has been reset.")
 
-            
-            sql_cursor.execute("SELECT * FROM tickets WHERE channel_id = %s", (interaction.channel.id,))
-            ticket_data = sql_cursor.fetchone()
+    @commands.command()
+    @commands.has_permissions(manage_channels=True)
+    async def createticketpanels(self, ctx):
+        """Post the buttons members click to open tickets."""
+        cur = self.db.cursor(dictionary=True)
+        cur.execute("SELECT panel_id FROM ticket_config WHERE guild_id = %s", (ctx.guild.id,))
+        panel_ids = [row["panel_id"] for row in cur.fetchall()]
+        if not panel_ids:
+            return await ctx.send("❌ No ticket panels configured. Use `setticketpanel` first.")
+        embed = discord.Embed(title="🎟️ Support", description="Click a button below to open a ticket.",
+                              color=discord.Color.blurple())
+        await ctx.send(embed=embed, view=panel_view(panel_ids))
 
-            sql_cursor.execute("SELECT panel_id FROM ticket_config WHERE guild_id = %s AND category_id = %s",
-                               (interaction.guild.id, ticket_data["category_id"]))
-            panel_row = sql_cursor.fetchone()
-            panel_id = panel_row["panel_id"] if panel_row else "Unknown"
+    async def _ticket_staff_only(self, ctx):
+        ticket = self._ticket(ctx.channel.id)
+        if ticket is None:
+            await ctx.send("❌ Use this inside a ticket channel.")
+            return False
+        return True
 
-            creator = interaction.guild.get_member(ticket_data["user_id"]) if ticket_data else None
-            ticket_name = interaction.channel.name
+    @commands.command()
+    @commands.has_permissions(manage_channels=True)
+    async def adduser(self, ctx, member: discord.Member):
+        """Add a member to the current ticket."""
+        if await self._ticket_staff_only(ctx):
+            await ctx.channel.set_permissions(member, view_channel=True, send_messages=True, read_message_history=True)
+            await ctx.send(f"✅ {member.mention} added to the ticket.")
 
-            embed = discord.Embed(
-                title="📄 Ticket Transcript",
-                description=(
-                    f"**Creator:** {creator.mention if creator else 'Unknown'}\n"
-                    f"**Ticket Name:** `{ticket_name}`\n"
-                    f"**Panel:** `{panel_id}`\n\n"
-                    f"**Message Counts:**\n{counts_str or 'No messages recorded.'}"
-                ),
-                color=discord.Color.teal(),
-                timestamp=datetime.utcnow()
-            )
-            embed.set_footer(text=f"Generated by {interaction.user}", icon_url=interaction.user.display_avatar.url)
+    @commands.command()
+    @commands.has_permissions(manage_channels=True)
+    async def removeuser(self, ctx, member: discord.Member):
+        """Remove a member from the current ticket."""
+        if await self._ticket_staff_only(ctx):
+            await ctx.channel.set_permissions(member, overwrite=None)
+            await ctx.send(f"❌ {member.mention} removed from the ticket.")
 
-            await transcript_channel.send(
-                content=f"Transcript for {interaction.channel.mention}:",
-                file=discord.File(filename),
-                embed=embed
-            )
-            await interaction.response.send_message("📄 Transcript sent to #transcripts.", ephemeral=True)
+    @commands.Cog.listener()
+    async def on_guild_channel_delete(self, channel):
+        cur = self.db.cursor()
+        cur.execute("DELETE FROM tickets WHERE channel_id = %s", (channel.id,))
+        self.db.commit()
 
-
-@commands.command()
-@commands.has_permissions(manage_channels=True)
-async def setticketpanel(ctx, panel_id: str, category: discord.CategoryChannel):
-    sql_cursor.execute("REPLACE INTO ticket_config (panel_id, guild_id, category_id, category_name) VALUES (%s, %s, %s, %s)",
-                       (panel_id, ctx.guild.id, category.id, category.name))
-    sql_db.commit()
-    await ctx.send(f"✅ Panel `{panel_id}` linked to category: {category.name}")
-
-@commands.command()
-@commands.has_permissions(manage_channels=True)
-async def whitelistpanelrole(ctx, panel_id: str, role: discord.Role):
-    sql_cursor.execute("SELECT whitelist_roles FROM ticket_config WHERE panel_id = %s AND guild_id = %s", (panel_id, ctx.guild.id))
-    result = sql_cursor.fetchone()
-    roles = []
-    if result and result["whitelist_roles"]:
-        roles = json.loads(result["whitelist_roles"])
-    if role.id not in roles:
-        roles.append(role.id)
-    sql_cursor.execute("UPDATE ticket_config SET whitelist_roles = %s WHERE panel_id = %s AND guild_id = %s",
-                       (json.dumps(roles), panel_id, ctx.guild.id))
-    sql_db.commit()
-    await ctx.send(f"✅ Whitelisted {role.name} for panel `{panel_id}`")
-
-@commands.command()
-async def createticketpanels(ctx):
-    sql_cursor.execute("SELECT * FROM ticket_config WHERE guild_id = %s", (ctx.guild.id,))
-    panel_configs = [{"panel_id": row["panel_id"], "category_name": row["category_name"]} for row in sql_cursor.fetchall()]
-    if not panel_configs:
-        return await ctx.send("❌ No ticket panels configured.")
-    view = TicketPanelView(panel_configs)
-    await ctx.send("🎟️ Click below to open a ticket for the desired panel:", view=view)
-
-@commands.command()
-@commands.has_permissions(manage_channels=True)
-async def resetwhitelist(ctx, panel_id: str):
-    sql_cursor.execute("UPDATE ticket_config SET whitelist_roles = %s WHERE panel_id = %s AND guild_id = %s",
-                       (json.dumps([]), panel_id, ctx.guild.id))
-    sql_db.commit()
-    await ctx.send(f"🔁 Whitelist for panel `{panel_id}` has been reset.")
-
-@commands.command()
-@commands.has_permissions(manage_channels=True)
-async def adduser(ctx, member: discord.Member):
-    await ctx.channel.set_permissions(member, view_channel=True, send_messages=True, attach_files= False)
-    await ctx.send(f"✅ {member.mention} added to the ticket.")
-
-@commands.command()
-@commands.has_permissions(manage_channels=True)
-async def removeuser(ctx, member: discord.Member):
-    await ctx.channel.set_permissions(member, overwrite=None)
-    await ctx.send(f"❌ {member.mention} removed from the ticket.")
 
 async def setup(bot):
-    initialize_ticket_db()  
-
-    bot.add_command(setticketpanel)
-    bot.add_command(whitelistpanelrole)
-    bot.add_command(createticketpanels)
-    bot.add_command(adduser)
-    bot.add_command(removeuser)
-    bot.add_command(resetwhitelist)
-
-    sql_cursor.execute("SELECT panel_id, category_name FROM ticket_config")
-    panel_configs = [{"panel_id": row["panel_id"], "category_name": row["category_name"]} for row in sql_cursor.fetchall()]
-
-    if panel_configs:
-        bot.add_view(TicketPanelView(panel_configs))
-
-    await ticket_buttons(bot)
+    await bot.add_cog(Tickets(bot))
